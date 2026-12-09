@@ -86,6 +86,7 @@ function renderEvent() {
       <h2>🎉 我要參加！</h2>
       ${open
         ? `<p class="muted">登入 Google 後即可報名「${esc(ev.title)}」。</p>
+           ${ev.multiTicket ? `<p class="muted">🎫 本活動可一次購買多張票（每人最多 ${esc(ev.maxTickets || 2)} 張），每張票都有各自的報到 QR code。</p>` : ""}
            <a class="btn btn-primary" href="register.html?event=${encodeURIComponent(ev.id)}">🎉 報名「${esc(ev.title)}」</a>`
         : `<div class="closed-box">此活動目前未開放報名。<br>如有疑問請聯絡主辦單位。</div>`}
     </section>

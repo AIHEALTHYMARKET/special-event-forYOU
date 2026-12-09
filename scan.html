@@ -274,11 +274,11 @@ async function handle(raw) {
     });
     const d = out.d || {};
     const name = esc(d.name || "");
-    const ev = esc(d.eventTitle || "");
+    const ev = esc(d.eventTitle || "") + (d.ticketTotal > 1 ? ` ・ 第 ${esc(d.ticketNo)} / ${esc(d.ticketTotal)} 張` : "");
     if (out.state === "ok") {
       playSuccess();
       showOverlay("ok", "✅", "可通過・報到成功", name, ev, 2200);
-      addLog("✅", d.name || "", d.eventTitle || "");
+      addLog("✅", d.name || "", (d.eventTitle || "") + (d.ticketTotal > 1 ? ` 票${d.ticketNo}/${d.ticketTotal}` : ""));
     } else if (out.state === "dup") {
       playDup();
       showOverlay("dup", "⚠️", "已經報到過了", name,

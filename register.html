@@ -49,6 +49,12 @@
 
       <div id="dynamicFields"></div>
 
+      <div class="field hidden" id="ticketField">
+        <label>🎫 購買票數 <span class="required">*</span></label>
+        <select id="ticketCount"></select>
+        <div class="help" id="ticketHelp"></div>
+      </div>
+
       <div class="field hidden" id="platinumField">
         <label>💎 Platinum <span class="required">*</span></label>
         <select id="platinum"><option value="">請選擇你的 Platinum</option></select>
@@ -201,6 +207,28 @@ function renderForm() {
       ${controlHtml(f, original ? original[f.key] : "", "form")}
     </div>`).join("");
 
+  // 多張票
+  const tf = $("ticketField");
+  if (ev.multiTicket) {
+    const max = Math.max(2, parseInt(ev.maxTickets, 10) || 2);
+    const approved = isEdit && original?.approval === "approved";
+    const cur = Math.min(max, Math.max(1, parseInt(original?.ticketCount, 10) || 1));
+    $("ticketCount").innerHTML = Array.from({ length: max }, (_, i) => `<option value="${i + 1}">${i + 1} 張</option>`).join("");
+    $("ticketCount").value = String(cur);
+    $("ticketCount").disabled = approved;
+    const note = () => {
+      const n = $("ticketCount").value;
+      $("ticketHelp").textContent = approved
+        ? `此報名已審核通過（${cur} 張），如需更改票數請聯絡管理員。`
+        : `每人最多 ${max} 張。你選了 ${n} 張，審核通過後會產生 ${n} 個報到 QR code，費用請依票數付款（上傳總額收據）。`;
+    };
+    $("ticketCount").onchange = note;
+    note();
+    tf.classList.remove("hidden");
+  } else {
+    tf.classList.add("hidden");
+  }
+
   // Platinum
   if (ev.platinumEnabled) {
     $("platinumField").classList.remove("hidden");
@@ -249,6 +277,15 @@ $("regForm").addEventListener("submit", async e => {
     ? (isEdit ? (original.platinumUid || PLATINUM_UIDS[platinum] || "") : (PLATINUM_UIDS[platinum] || ""))
     : "";
 
+  let ticketCount = 1;
+  if (ev.multiTicket) {
+    const max = Math.max(2, parseInt(ev.maxTickets, 10) || 2);
+    ticketCount = isEdit && original?.approval === "approved"
+      ? Math.max(1, parseInt(original.ticketCount, 10) || 1)
+      : parseInt($("ticketCount").value, 10);
+    if (!(ticketCount >= 1 && ticketCount <= max)) return fail(`票數必須是 1～${max} 張。`);
+  }
+
   const receipt = $("receipt").files?.[0] || null;
   if (ev.receiptRequired && !receipt && !(isEdit && original?.receiptFileId)) {
     return fail("請上傳繳費收據 JPG。");
@@ -258,7 +295,7 @@ $("regForm").addEventListener("submit", async e => {
     if (receipt.size > 5 * 1024 * 1024) return fail("收據圖片不能超過 5MB。");
   }
 
-  if (!isEdit && !confirm(`你正在報名「${ev.title}」，確定提交嗎？`)) return;
+  if (!isEdit && !confirm(`你正在報名「${ev.title}」${ev.multiTicket ? `（${ticketCount} 張票）` : ""}，確定提交嗎？`)) return;
 
   $("submitBtn").disabled = true;
   $("submitBtn").textContent = "⏳ 處理中...";
@@ -280,7 +317,8 @@ $("regForm").addEventListener("submit", async e => {
       eventId: ev.id,
       eventTitle: ev.title,
       platinum,
-      platinumUid
+      platinumUid,
+      ...(ev.multiTicket ? { ticketCount } : {})
     };
 
     if (drive) {
@@ -306,7 +344,9 @@ $("regForm").addEventListener("submit", async e => {
     await addDoc(collection(db, "registrations"), data);
 
     $("successText").textContent = ev.successMessage ||
-      `你已成功報名「${ev.title}」。` + (ev.receiptRequired ? "\n繳費收據也已成功保存。" : "");
+      `你已成功報名「${ev.title}」。` +
+      (ev.multiTicket ? `\n共 ${ticketCount} 張票，審核通過後每張票都會有各自的報到 QR code。` : "") +
+      (ev.receiptRequired ? "\n繳費收據也已成功保存。" : "");
     show("successCard");
   } catch (err) {
     console.error(err);

@@ -1,0 +1,250 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == "diabolo.weien@gmail.com";
+    }
+
+    function isStaff() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/staff/$(request.auth.token.email.lower()));
+    }
+
+    function isPlatinumUid(uid) {
+      return uid in [
+        "2rNB2dEMwYeDxMPHxJGMq9F7vHU2",
+        "ZzWLiS9wR7dOy4lwpW9E3PxmNiE2",
+        "TZHOLfx55dRfomerJJL1ZaxdfMm1",
+        "NV6OKbVKe7QSX06nKUUEGhoBae32",
+        "cqW7ZHpWsmdjsc1zJiAL9MhRlIA2",
+        "Zn6rj5cQ84P6wiPr6QpvFhACXkV2",
+        "6iYJHVztThdgj4jpN3pdewzUDbE2",
+        "Zgil7YpCJsdD4qT5oAmfI0vLBl53",
+        "UALJAeujRXazWubxSTRsFo5OxwI3",
+        "x7Kp4XNKcBV4MzHIG7DBdwnSYWV2",
+        "hY1QzYljziQsprfbFFowNteqmuH2"
+      ];
+    }
+
+    /* 非管理員不可碰的審核欄位（更新時） */
+    function approvalUntouched() {
+      return !request.resource.data.diff(resource.data).affectedKeys()
+        .hasAny(['approval', 'passToken', 'passTokens', 'approvedAt']);
+    }
+
+    /* 非管理員新增報名時不可帶入審核欄位 */
+    function noApprovalOnCreate() {
+      return !request.resource.data.keys()
+        .hasAny(['approval', 'passToken', 'passTokens', 'approvedAt']);
+    }
+
+    /* =========================================
+       多張票：票數必須符合活動設定
+       - 活動允許多張票：1 ～ maxTickets 的整數
+       - 活動不允許多張票：只能是 1（或不帶這個欄位）
+    ========================================= */
+    function eventOf(eventId) {
+      return get(/databases/$(database)/documents/events/$(eventId)).data;
+    }
+
+    function ticketCountOk(eventId, data) {
+      return (
+        eventOf(eventId).get('multiTicket', false) == true
+        && data.get('ticketCount', 1) is int
+        && data.get('ticketCount', 1) >= 1
+        && data.get('ticketCount', 1) <= eventOf(eventId).get('maxTickets', 1)
+      )
+      || (
+        eventOf(eventId).get('multiTicket', false) != true
+        && data.get('ticketCount', 1) == 1
+      );
+    }
+
+    function ticketUnchanged() {
+      return request.resource.data.get('ticketCount', 1) == resource.data.get('ticketCount', 1);
+    }
+
+    /* 報名者自己修改：票數沒變，或「尚未審核通過」時改成合法票數 */
+    function ownerTicketOk() {
+      return ticketUnchanged()
+        || (
+          resource.data.get('approval', 'pending') != 'approved'
+          && ticketCountOk(resource.data.eventId, request.resource.data)
+        );
+    }
+
+    /* =========================================
+       EVENTS（活動設定）
+       所有人可讀，只有管理員可寫
+    ========================================= */
+    match /events/{eventId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    /* =========================================
+       STAFF（報到工作人員名單）
+       文件 ID = 小寫 Email
+       管理員可讀寫；工作人員只能讀自己那一筆
+    ========================================= */
+    match /staff/{email} {
+      allow read: if isAdmin()
+        || (request.auth != null && request.auth.token.email.lower() == email);
+      allow write: if isAdmin();
+    }
+
+    /* =========================================
+       PASSES（報到憑證，一張票一筆，文件 ID = 隨機 token）
+       - 任何人持有 token 可讀取單筆（pass.html 不用登入）
+       - 只有管理員可列出 / 建立 / 刪除
+       - 工作人員只能把 checkedIn 從 false 改成 true
+    ========================================= */
+    match /passes/{token} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (
+          isStaff()
+          && resource.data.valid == true
+          && resource.data.checkedIn == false
+          && request.resource.data.checkedIn == true
+          && request.resource.data.checkedInBy == request.auth.token.email
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['checkedIn', 'checkedInAt', 'checkedInBy'])
+        );
+    }
+
+    /* =========================================
+       REGISTRATIONS（所有活動共用）
+    ========================================= */
+    match /registrations/{registrationId} {
+
+      /* 新增：
+         - 管理員（遷移舊資料用）可直接新增
+         - 一般報名者：email/uid 必須是自己，
+           該活動必須是「開放」狀態，
+           若活動需要 Platinum，platinumUid 必須是 11 位之一；
+           若活動不需要 Platinum，platinumUid 必須是空字串；
+           票數必須符合活動設定；
+           且不可自行帶入審核欄位 */
+      allow create: if
+        isAdmin()
+        ||
+        (
+          request.auth != null
+          && noApprovalOnCreate()
+          && request.resource.data.email == request.auth.token.email
+          && request.resource.data.uid == request.auth.uid
+          && exists(/databases/$(database)/documents/events/$(request.resource.data.eventId))
+          && get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.status == "open"
+          && ticketCountOk(request.resource.data.eventId, request.resource.data)
+          && (
+            (
+              get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.platinumEnabled == true
+              && isPlatinumUid(request.resource.data.platinumUid)
+            )
+            ||
+            (
+              get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.platinumEnabled != true
+              && request.resource.data.platinumUid == ""
+            )
+          )
+        );
+
+      /* 讀取：管理員全部 / Platinum 自己團隊 / 報名者自己 */
+      allow read: if
+        request.auth != null
+        && (
+          isAdmin()
+          || resource.data.platinumUid == request.auth.uid
+          || resource.data.email == request.auth.token.email
+        );
+
+      /* 修改：
+         管理員 → 任何資料（含審核、票數）
+         Platinum → 自己團隊，不可改 platinumUid / uid / email / eventId / 審核欄位 / 票數
+         報名者 → 自己的資料，不可改 email / uid / platinumUid / eventId / 審核欄位；
+                  票數只能在尚未審核通過時修改 */
+      allow update: if
+        request.auth != null
+        && (
+          isAdmin()
+          ||
+          (
+            resource.data.platinumUid == request.auth.uid
+            && approvalUntouched()
+            && ticketUnchanged()
+            && request.resource.data.platinumUid == resource.data.platinumUid
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.email == resource.data.email
+            && request.resource.data.eventId == resource.data.eventId
+          )
+          ||
+          (
+            resource.data.email == request.auth.token.email
+            && approvalUntouched()
+            && ownerTicketOk()
+            && request.resource.data.email == resource.data.email
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.platinumUid == resource.data.platinumUid
+            && request.resource.data.eventId == resource.data.eventId
+          )
+        );
+
+      /* 刪除：只有管理員 */
+      allow delete: if isAdmin();
+    }
+
+    /* =========================================
+       SHIRT ORDERS（舊資料，遷移完成後可整段刪除）
+    ========================================= */
+    match /shirtOrders/{orderId} {
+
+      allow create: if
+        request.auth != null
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.uid == request.auth.uid
+        && isPlatinumUid(request.resource.data.platinumUid);
+
+      allow read: if
+        request.auth != null
+        && (
+          isAdmin()
+          || resource.data.platinumUid == request.auth.uid
+          || resource.data.email == request.auth.token.email
+        );
+
+      allow update: if
+        request.auth != null
+        && (
+          isAdmin()
+          ||
+          (
+            resource.data.platinumUid == request.auth.uid
+            && request.resource.data.platinumUid == resource.data.platinumUid
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.email == resource.data.email
+          )
+          ||
+          (
+            resource.data.email == request.auth.token.email
+            && request.resource.data.email == resource.data.email
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.platinumUid == resource.data.platinumUid
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    /* 其他全部禁止 */
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

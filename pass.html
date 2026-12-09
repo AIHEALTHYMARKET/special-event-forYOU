@@ -125,6 +125,7 @@ if (!/^[a-f0-9]{32}$/.test(token)) {
         <div class="badge">🎫 活動報到</div>
         <h2 style="margin-top:8px">${esc(p.eventTitle || "")}</h2>
         <div class="name">${esc(p.name || "")}</div>
+        ${p.ticketTotal > 1 ? `<div style="font-weight:800;color:#2d6953;margin-bottom:8px">🎫 第 ${esc(p.ticketNo)} 張／共 ${esc(p.ticketTotal)} 張</div>` : ""}
         <div class="qrwrap">
           <div class="qrimg" id="qr"></div>
           <div class="qr-ov" id="ov"></div>

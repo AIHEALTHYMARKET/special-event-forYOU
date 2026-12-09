@@ -93,6 +93,8 @@
         <div class="field"><label>繳費資料圖片連結（選填）</label><input id="e_payImg"></div>
         <label class="check"><input type="checkbox" id="e_receipt"> 需要上傳繳費收據（JPG）</label>
         <label class="check"><input type="checkbox" id="e_platinum"> 需要選擇 Platinum（啟用後 Platinum 後台會看到這個活動的資料）</label>
+        <label class="check"><input type="checkbox" id="e_multi"> 允許一人同時購買多張票（買幾張就產生幾個報到 QR code）</label>
+        <div class="field hidden" id="maxTicketBox" style="max-width:260px"><label>每人最多可購買幾張（2～50）</label><input id="e_maxTickets" type="number" min="2" max="50" value="5"></div>
         <div class="field"><label>報名成功訊息（選填）</label><textarea id="e_success" rows="2"></textarea></div>
 
         <h3>⑤ 報名表單欄位</h3>
@@ -124,8 +126,9 @@
 
         <div class="stats">
           <div class="stat-card"><div class="stat-label">此活動報名筆數</div><div class="stat-number" id="statTotal">0</div></div>
-          <div class="stat-card"><div class="stat-label">已審核通過</div><div class="stat-number" id="statApproved">0</div></div>
-          <div class="stat-card"><div class="stat-label">已報到</div><div class="stat-number" id="statCheckedIn">0</div></div>
+          <div class="stat-card"><div class="stat-label">已審核通過（筆）</div><div class="stat-number" id="statApproved">0</div></div>
+          <div class="stat-card"><div class="stat-label">總票數</div><div class="stat-number" id="statTickets">0</div></div>
+          <div class="stat-card"><div class="stat-label">已報到票數 / 已通過票數</div><div class="stat-number" id="statCheckedIn">0</div></div>
           <div class="stat-card"><div class="stat-label">所有活動總筆數</div><div class="stat-number" id="statAll">0</div></div>
         </div>
         <div id="fieldStats" style="margin-bottom:14px"></div>
@@ -372,6 +375,9 @@ function openEditor(ev) {
   $("e_payImg").value = ev?.paymentImage || "";
   $("e_receipt").checked = !!ev?.receiptRequired;
   $("e_platinum").checked = !!ev?.platinumEnabled;
+  $("e_multi").checked = !!ev?.multiTicket;
+  $("e_maxTickets").value = ev?.maxTickets || 5;
+  $("maxTicketBox").classList.toggle("hidden", !$("e_multi").checked);
   $("e_success").value = ev?.successMessage || "";
   $("e_status").value = ev?.status || "draft";
   renderPresets();
@@ -380,6 +386,7 @@ function openEditor(ev) {
   window.scrollTo({ top: 0 });
 }
 $("cancelEditBtn").onclick = () => switchView("events");
+$("e_multi").onchange = () => $("maxTicketBox").classList.toggle("hidden", !$("e_multi").checked);
 
 function renderPresets() {
   $("presets").innerHTML = `<span class="muted" style="align-self:center">快速加入常用欄位：</span>` +
@@ -480,6 +487,8 @@ $("saveEventBtn").onclick = async () => {
     paymentImage: $("e_payImg").value.trim(),
     receiptRequired: $("e_receipt").checked,
     platinumEnabled: $("e_platinum").checked,
+    multiTicket: $("e_multi").checked,
+    maxTickets: $("e_multi").checked ? Math.min(50, Math.max(2, parseInt($("e_maxTickets").value, 10) || 5)) : 1,
     successMessage: $("e_success").value.trim(),
     status: $("e_status").value,
     fields: editing.fields.map(f => {
@@ -530,9 +539,16 @@ $("platinumFilter").onchange = renderRegs;
 $("apFilter").onchange = renderRegs;
 
 /* ----- 審核／報到狀態 ----- */
-function passOf(r) { return r.passToken ? passes[r.passToken] : null; }
-function isApproved(r) { const p = passOf(r); return r.approval === "approved" && !!p && p.valid !== false; }
-function isCheckedIn(r) { const p = passOf(r); return !!p && p.checkedIn === true; }
+function ticketCountOf(r) { const n = parseInt(r.ticketCount, 10); return n >= 1 ? n : 1; }
+function tokensOf(r) {
+  if (Array.isArray(r.passTokens) && r.passTokens.length) return r.passTokens;
+  return r.passToken ? [r.passToken] : [];
+}
+function activeTokens(r) { return tokensOf(r).filter(t => passes[t] && passes[t].valid !== false); }
+function isApproved(r) { return r.approval === "approved" && activeTokens(r).length > 0; }
+function checkedCount(r) { return activeTokens(r).filter(t => passes[t].checkedIn === true).length; }
+function isCheckedIn(r) { return checkedCount(r) > 0; }
+function allCheckedIn(r) { const a = activeTokens(r); return a.length > 0 && checkedCount(r) === a.length; }
 
 function newToken() {
   const a = new Uint8Array(16);
@@ -546,35 +562,42 @@ function passName(r, ev) {
 }
 
 async function approveReg(r, ev) {
-  let token = r.passToken;
+  const n = ticketCountOf(r);
+  const old = tokensOf(r);
+  const tokens = [...old];
+  while (tokens.length < n) tokens.push(newToken());
   const base = {
     regId: r.id,
     eventId: r.eventId || "",
     eventTitle: ev.title || r.eventTitle || "",
     name: String(passName(r, ev)),
-    email: r.email || "",
-    valid: true
+    email: r.email || ""
   };
-  if (!token) {
-    token = newToken();
-    const full = { ...base, checkedIn: false, checkedInAt: null, checkedInBy: "", createdAt: serverTimestamp() };
-    await setDoc(doc(db, "passes", token), full);
-    passes[token] = { ...base, checkedIn: false };
-  } else {
-    await setDoc(doc(db, "passes", token), base, { merge: true });
-    passes[token] = { checkedIn: false, ...(passes[token] || {}), ...base };
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const data = { ...base, valid: i < n, ticketNo: i + 1, ticketTotal: n };
+    if (i >= old.length) {
+      await setDoc(doc(db, "passes", t), { ...data, checkedIn: false, checkedInAt: null, checkedInBy: "", createdAt: serverTimestamp() });
+      passes[t] = { ...data, checkedIn: false };
+    } else {
+      await setDoc(doc(db, "passes", t), data, { merge: true });
+      passes[t] = { checkedIn: false, ...(passes[t] || {}), ...data };
+    }
   }
   await updateDoc(doc(db, "registrations", r.id), {
-    approval: "approved", passToken: token, approvedAt: serverTimestamp()
+    approval: "approved", passToken: tokens[0], passTokens: tokens, approvedAt: serverTimestamp()
   });
   r.approval = "approved";
-  r.passToken = token;
+  r.passToken = tokens[0];
+  r.passTokens = tokens;
 }
 
 async function revokeReg(r) {
-  if (r.passToken) {
-    await updateDoc(doc(db, "passes", r.passToken), { valid: false });
-    if (passes[r.passToken]) passes[r.passToken].valid = false;
+  for (const t of tokensOf(r)) {
+    try {
+      await updateDoc(doc(db, "passes", t), { valid: false });
+      if (passes[t]) passes[t].valid = false;
+    } catch (e) { console.warn("revoke pass failed", t, e); }
   }
   await updateDoc(doc(db, "registrations", r.id), { approval: "pending" });
   r.approval = "pending";
@@ -592,7 +615,7 @@ function currentRegs() {
     if (af === "pending" && isApproved(r)) return false;
     if (af === "approved" && !isApproved(r)) return false;
     if (af === "in" && !isCheckedIn(r)) return false;
-    if (af === "notin" && !(isApproved(r) && !isCheckedIn(r))) return false;
+    if (af === "notin" && !(isApproved(r) && !allCheckedIn(r))) return false;
     if (!kw) return true;
     const text = [r.email, r.googleName, r.platinum, ...(ev.fields || []).map(f => r[f.key])].join(" ").toLowerCase();
     return text.includes(kw);
@@ -601,8 +624,14 @@ function currentRegs() {
 
 function statusCell(r) {
   if (!isApproved(r)) return `<span class="ap ap-wait">⏳ 待審核</span>`;
-  if (isCheckedIn(r)) {
-    const p = passOf(r);
+  const act = activeTokens(r);
+  if (act.length > 1) {
+    const c = checkedCount(r);
+    const all = c === act.length;
+    return `<span class="ap ${all ? "ap-in" : "ap-ok"}">${all ? "📍 全部已報到" : "✅ 已通過"}</span><div class="readonly" style="font-size:11px">已報到 ${c} / ${act.length} 張</div>`;
+  }
+  const p = passes[act[0]];
+  if (p.checkedIn === true) {
     return `<span class="ap ap-in">📍 已報到</span><div class="readonly" style="font-size:11px">${esc(tsText(p.checkedInAt))}<br>${esc(p.checkedInBy || "")}</div>`;
   }
   return `<span class="ap ap-ok">✅ 已通過</span>`;
@@ -614,7 +643,8 @@ function renderRegs() {
   if (!ev) {
     $("statTotal").textContent = 0;
     $("statApproved").textContent = 0;
-    $("statCheckedIn").textContent = 0;
+    $("statCheckedIn").textContent = "0 / 0";
+    $("statTickets").textContent = 0;
     $("fieldStats").innerHTML = "";
     $("regHead").innerHTML = "";
     $("regBody").innerHTML = `<tr><td class="empty">請先建立活動。</td></tr>`;
@@ -623,8 +653,12 @@ function renderRegs() {
 
   const all = ev.id === LEGACY_EVENT.id ? legacyRegs() : regs.filter(r => r.eventId === ev.id);
   $("statTotal").textContent = all.length;
-  $("statApproved").textContent = all.filter(isApproved).length;
-  $("statCheckedIn").textContent = all.filter(r => isApproved(r) && isCheckedIn(r)).length;
+  const apr = all.filter(isApproved);
+  $("statApproved").textContent = apr.length;
+  $("statTickets").textContent = all.reduce((sum, r) => sum + ticketCountOf(r), 0);
+  const aprTickets = apr.reduce((sum, r) => sum + activeTokens(r).length, 0);
+  const inTickets = apr.reduce((sum, r) => sum + checkedCount(r), 0);
+  $("statCheckedIn").textContent = inTickets + " / " + aprTickets;
   $("fieldStats").innerHTML = statsHtml(ev.fields || [], all);
 
   // Platinum 篩選
@@ -638,14 +672,16 @@ function renderRegs() {
 
   const list = currentRegs();
   const fields = ev.fields || [];
+  const multi = !!ev.multiTicket;
   $("regHead").innerHTML = `<tr><th>#</th><th>審核／報到</th><th>Google Email</th>` +
     fields.map(f => `<th>${esc(f.label)}</th>`).join("") +
     (showPt ? `<th>Platinum</th>` : "") +
+    (multi ? `<th>票數</th>` : "") +
     (ev.receiptRequired ? `<th>收據</th>` : "") +
     `<th>報名時間</th><th>操作</th></tr>`;
 
   if (!list.length) {
-    $("regBody").innerHTML = `<tr><td colspan="${fields.length + 7}" class="empty">目前沒有符合條件的報名資料。</td></tr>`;
+    $("regBody").innerHTML = `<tr><td colspan="${fields.length + 8}" class="empty">目前沒有符合條件的報名資料。</td></tr>`;
     return;
   }
 
@@ -656,6 +692,7 @@ function renderRegs() {
       <td class="readonly">${esc(r.email || "")}</td>
       ${fields.map(f => `<td>${controlHtml(f, r[f.key], "cell")}</td>`).join("")}
       ${showPt ? `<td><select name="__platinum"><option value="">未選</option>${Object.keys(PLATINUM_UIDS).map(n => `<option ${r.platinum === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></td>` : ""}
+      ${multi ? `<td><input name="__tickets" type="number" min="1" max="50" value="${ticketCountOf(r)}" style="width:64px;padding:6px"></td>` : ""}
       ${ev.receiptRequired ? `<td>${r.receiptDriveUrl ? `<a href="${esc(r.receiptDriveUrl)}" target="_blank" rel="noopener">查看</a>` : "—"}</td>` : ""}
       <td class="readonly">${esc(tsText(r.createdAt))}</td>
       <td><div class="row-actions">
@@ -705,10 +742,13 @@ $("regBody").addEventListener("click", async e => {
   }
 
   if (btn.dataset.act === "undoin") {
-    if (!confirm("確定撤銷這位報名者的報到紀錄？")) return;
+    if (!confirm("確定撤銷這位報名者的報到紀錄？\n（如果有多張票，全部票的報到紀錄都會被撤銷）")) return;
     try {
-      await updateDoc(doc(db, "passes", r.passToken), { checkedIn: false, checkedInAt: null, checkedInBy: "" });
-      Object.assign(passes[r.passToken], { checkedIn: false, checkedInAt: null, checkedInBy: "" });
+      for (const t of activeTokens(r)) {
+        if (passes[t].checkedIn !== true) continue;
+        await updateDoc(doc(db, "passes", t), { checkedIn: false, checkedInAt: null, checkedInBy: "" });
+        Object.assign(passes[t], { checkedIn: false, checkedInAt: null, checkedInBy: "" });
+      }
       renderRegs();
       showMessage("已撤銷報到。", "success");
     } catch (err) { showMessage("操作失敗：" + errText(err), "error"); }
@@ -722,9 +762,14 @@ $("regBody").addEventListener("click", async e => {
       data.platinum = pt;
       data.platinumUid = PLATINUM_UIDS[pt] || "";
     }
+    const tk = tr.querySelector('[name="__tickets"]');
+    let n = 0;
+    if (tk) { n = Math.min(50, Math.max(1, parseInt(tk.value, 10) || 1)); data.ticketCount = n; }
     try {
       await updateDoc(doc(db, "registrations", id), data);
       Object.assign(r, data);
+      // 票數有變動且已通過審核 → 同步增減報到 QR
+      if (tk && r.approval === "approved" && activeTokens(r).length !== n) await approveReg(r, ev);
       renderRegs();
       showMessage("資料已成功儲存。", "success");
     } catch (err) { showMessage("儲存失敗：" + errText(err), "error"); }
@@ -735,8 +780,8 @@ $("regBody").addEventListener("click", async e => {
     if (!confirm(`⚠️ 第一次確認\n\n即將刪除「${ev.title}」的報名資料：\n${label}\n${r.email || ""}\n\n刪除後無法復原，確定繼續嗎？`)) return;
     if (!confirm("🚨 第二次確認\n\n真的要永久刪除嗎？按「確定」才會刪除。")) return;
     try {
-      if (r.passToken) {
-        try { await deleteDoc(doc(db, "passes", r.passToken)); delete passes[r.passToken]; } catch (_) {}
+      for (const t of tokensOf(r)) {
+        try { await deleteDoc(doc(db, "passes", t)); delete passes[t]; } catch (_) {}
       }
       await deleteDoc(doc(db, "registrations", id));
       regs = regs.filter(x => x.id !== id);
@@ -774,17 +819,20 @@ $("exportBtn").onclick = () => {
   const header = ["Google Email", ...fields.map(f => f.label)];
   if (ev.platinumEnabled) header.push("Platinum");
   if (ev.receiptRequired) header.push("收據連結");
-  header.push("審核狀態", "報到狀態", "報到時間", "報到人員", "報名時間");
+  header.push("票數", "審核狀態", "報到狀態", "報到張數", "報到時間", "報到人員", "報名時間");
   const rows = [header, ...currentRegs().map(r => {
-    const p = passOf(r);
+    const act = activeTokens(r).map(t => passes[t]);
+    const inTk = act.filter(x => x.checkedIn === true);
     const row = [r.email, ...fields.map(f => r[f.key])];
     if (ev.platinumEnabled) row.push(r.platinum);
     if (ev.receiptRequired) row.push(r.receiptDriveUrl);
     row.push(
+      ticketCountOf(r),
       isApproved(r) ? "已通過" : "待審核",
-      isCheckedIn(r) ? "已報到" : "未報到",
-      isCheckedIn(r) ? tsText(p.checkedInAt) : "",
-      isCheckedIn(r) ? (p.checkedInBy || "") : "",
+      !act.length || !inTk.length ? "未報到" : (inTk.length === act.length ? "全部已報到" : "部分已報到"),
+      act.length ? inTk.length + "/" + act.length : "",
+      inTk.map(x => tsText(x.checkedInAt)).join(" ; "),
+      inTk.map(x => x.checkedInBy || "").join(" ; "),
       tsText(r.createdAt)
     );
     return row;
