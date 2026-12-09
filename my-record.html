@@ -7,7 +7,8 @@
 <link rel="stylesheet" href="css/common.css">
 <style>
   .qr-box{margin-top:14px;padding:16px;border:2px dashed #b8dccc;border-radius:18px;background:#f9fefb;text-align:center}
-  .qr-box canvas{max-width:100%;height:auto;background:#fff;padding:8px;border-radius:12px}
+  .qrimg{display:inline-block;background:#fff;padding:10px;border-radius:12px;line-height:0}
+  .qrimg img,.qrimg canvas{max-width:100%;height:auto}
   .qr-state{display:inline-block;margin-top:8px;padding:5px 14px;border-radius:99px;font-weight:800;font-size:14px}
   .qr-ok{background:#e7f5dc;color:#3d7a4a}
   .qr-in{background:#dbeafe;color:#1d4ed8}
@@ -43,7 +44,6 @@
   <footer class="footer">🏓 BS 活動報名中心<br><br><a href="privacy.html">🔒 隱私權政策</a></footer>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js"></script>
 <script type="module">
 import { auth, db } from "./js/firebase-config.js";
 import {
@@ -55,6 +55,31 @@ import {
 import { esc, tsText, loadEvents, PRESET_FIELDS } from "./js/shared.js";
 
 const $ = id => document.getElementById(id);
+
+/* ---- QR 元件：依序嘗試多個來源 ---- */
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error("load fail"));
+    document.head.appendChild(s);
+  });
+}
+async function ensureQr() {
+  if (window.QRCode) return true;
+  const srcs = [
+    "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js",
+    "https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js",
+    "https://unpkg.com/qrcodejs@1.0.0/qrcode.min.js"
+  ];
+  for (const src of srcs) {
+    try { await loadScript(src); if (window.QRCode) return true; } catch {}
+  }
+  return false;
+}
+function drawQr(el, text, size) {
+  el.innerHTML = "";
+  new QRCode(el, { text, width: size, height: size, correctLevel: QRCode.CorrectLevel.M });
+}
 
 $("loginButton").onclick = async () => {
   try {
@@ -105,6 +130,7 @@ function renderRecord(r, ev) {
 
 // 依 passes 文件的實際內容顯示 QR code
 async function hydratePassBoxes(records) {
+  const qrReady = await ensureQr();
   const boxes = document.querySelectorAll("[data-pass-box]");
   for (const box of boxes) {
     const regId = box.dataset.passBox;
@@ -120,7 +146,7 @@ async function hydratePassBoxes(records) {
       const url = passUrl(token);
       box.innerHTML = `
         <div style="font-weight:900;font-size:17px;margin-bottom:10px">🎫 我的報到 QR code</div>
-        <canvas></canvas>
+        <div class="qrimg"></div>
         <div><span class="qr-state ${p.checkedIn ? "qr-in" : "qr-ok"}">${p.checkedIn ? "📍 已完成報到" : "✅ 審核通過，活動當天出示此 QR code"}</span></div>
         <div class="qr-actions">
           <button class="btn btn-secondary" data-copy="${esc(url)}">🔗 複製 QR 連結</button>
@@ -128,10 +154,10 @@ async function hydratePassBoxes(records) {
           <a class="btn btn-secondary" href="${esc(url)}" target="_blank" rel="noopener">🖼 開啟全螢幕頁</a>
         </div>
         <div class="muted" style="margin-top:8px;font-size:12px">任何拿到連結的人都能看到此 QR code，請只分享給你信任的人。</div>`;
-      if (window.QRCode) {
-        QRCode.toCanvas(box.querySelector("canvas"), "BSCI:" + token, { width: 230, margin: 1, errorCorrectionLevel: "M" });
+      if (qrReady) {
+        drawQr(box.querySelector(".qrimg"), "BSCI:" + token, 230);
       } else {
-        box.querySelector("canvas").replaceWith(Object.assign(document.createElement("div"), { textContent: "QR 元件載入失敗，請重新整理頁面。" }));
+        box.querySelector(".qrimg").innerHTML = `<div style="line-height:1.6;font-size:13px;padding:8px">QR 元件無法載入。<br>請改用下方「開啟全螢幕頁」，或換個網路再試。</div>`;
       }
     } catch (e) {
       console.error(e);
