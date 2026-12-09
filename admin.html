@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>BS 活動報名｜管理員後台</title>
 <link rel="stylesheet" href="css/manage.css">
+<style>
+  .ap{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700;white-space:nowrap}
+  .ap-ok{background:#e7f5dc;color:#3d7a4a}
+  .ap-wait{background:#fff3c4;color:#7a5f10}
+  .ap-in{background:#dbeafe;color:#1d4ed8}
+  .staff-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #e5eee9;flex-wrap:wrap}
+</style>
 </head>
 <body>
 <main class="page">
@@ -15,6 +22,7 @@
       <div><h1>BS 活動報名後台</h1><div class="subtitle">活動設定・報名資料管理</div></div>
     </div>
     <div class="top-actions">
+      <a class="btn btn-orange hidden" id="scanLink" href="scan.html">📷 報到掃描</a>
       <button class="btn btn-secondary hidden" id="refreshBtn">重新整理</button>
       <button class="btn btn-secondary hidden" id="logoutBtn">登出</button>
     </div>
@@ -38,6 +46,7 @@
     <div class="tabs">
       <button class="tab active" id="tabEvents">📅 活動管理</button>
       <button class="tab" id="tabRegs">📋 報名資料</button>
+      <button class="tab" id="tabStaff">👥 報到工作人員</button>
     </div>
 
     <!-- ================= 活動列表 ================= -->
@@ -115,21 +124,52 @@
 
         <div class="stats">
           <div class="stat-card"><div class="stat-label">此活動報名筆數</div><div class="stat-number" id="statTotal">0</div></div>
+          <div class="stat-card"><div class="stat-label">已審核通過</div><div class="stat-number" id="statApproved">0</div></div>
+          <div class="stat-card"><div class="stat-label">已報到</div><div class="stat-number" id="statCheckedIn">0</div></div>
           <div class="stat-card"><div class="stat-label">所有活動總筆數</div><div class="stat-number" id="statAll">0</div></div>
         </div>
         <div id="fieldStats" style="margin-bottom:14px"></div>
 
         <div class="filters">
           <div class="field"><label>搜尋</label><input id="regSearch" type="search" placeholder="姓名、Email、電話、任何欄位..."></div>
+          <div class="field"><label>✅ 審核／報到篩選</label>
+            <select id="apFilter">
+              <option value="">全部</option>
+              <option value="pending">⏳ 待審核</option>
+              <option value="approved">✅ 已通過</option>
+              <option value="in">📍 已報到</option>
+              <option value="notin">未報到（已通過）</option>
+            </select>
+          </div>
           <div class="field" id="platinumFilterBox"><label>⭐ Platinum 篩選</label><select id="platinumFilter"></select></div>
         </div>
 
         <div class="top-actions" style="margin-bottom:14px">
+          <button class="btn btn-primary" id="approveAllBtn">✅ 通過目前清單全部待審核</button>
           <button class="btn btn-orange" id="exportBtn">匯出目前活動 CSV</button>
         </div>
 
         <div class="table-wrap"><table><thead id="regHead"></thead><tbody id="regBody"></tbody></table></div>
         <div class="footer-note">⚠️ 刪除資料前會進行兩次確認，刪除後無法從後台復原。</div>
+      </div>
+    </div>
+
+    <!-- ================= 報到工作人員 ================= -->
+    <div id="staffView" class="hidden">
+      <div class="section-card">
+        <div class="section-title">
+          <div><h2>報到工作人員</h2><span class="muted">輸入對方的 Google Email；對方用該帳號登入「報到掃描頁」後即可掃描報名者 QR code。</span></div>
+        </div>
+        <div class="field" style="max-width:420px">
+          <label>工作人員 Google Email</label>
+          <input id="staffEmail" type="email" placeholder="staff@gmail.com">
+        </div>
+        <div class="top-actions" style="margin-bottom:16px">
+          <button class="btn btn-primary" id="addStaffBtn">➕ 新增工作人員</button>
+          <a class="btn btn-secondary" href="scan.html">📷 開啟報到掃描頁</a>
+        </div>
+        <div id="staffList"></div>
+        <div class="footer-note">管理員帳號本身也可以直接掃描，不需要加入名單。</div>
       </div>
     </div>
 
@@ -151,8 +191,11 @@ import {
 
 const $ = id => document.getElementById(id);
 let events = [], regs = [], legacyShirts = [];
+let passes = {};             // token -> pass doc
+let staffList = [];
 let editing = null;          // { id|null, fields:[] }
 let regEventId = "";
+let adminUser = null;
 
 /* ---------- 訊息 ---------- */
 function showMessage(text, type = "info") {
@@ -174,10 +217,12 @@ $("refreshBtn").onclick = loadAll;
 onAuthStateChanged(auth, async user => {
   const ok = user && user.email === ADMIN_EMAIL;
   if (user && !ok) { await signOut(auth); alert("這個 Google 帳號不是指定管理員帳號。"); return; }
+  adminUser = ok ? user : null;
   $("loginPanel").classList.toggle("hidden", !!ok);
   $("dashboard").classList.toggle("hidden", !ok);
   $("logoutBtn").classList.toggle("hidden", !ok);
   $("refreshBtn").classList.toggle("hidden", !ok);
+  $("scanLink").classList.toggle("hidden", !ok);
   if (ok) await loadAll();
 });
 
@@ -193,10 +238,26 @@ async function loadAll() {
       legacyShirts = ss.docs.map(d => ({ id: d.id, ...d.data() }));
     } catch { legacyShirts = []; }
 
+    try {
+      const ps = await getDocs(collection(db, "passes"));
+      passes = Object.fromEntries(ps.docs.map(d => [d.id, d.data()]));
+    } catch (e) {
+      console.warn("passes 讀取失敗（請確認 Firestore Rules 已更新）", e);
+      passes = {};
+    }
+    try {
+      const st = await getDocs(collection(db, "staff"));
+      staffList = st.docs.map(d => ({ id: d.id, ...d.data() }));
+    } catch (e) {
+      console.warn("staff 讀取失敗（請確認 Firestore Rules 已更新）", e);
+      staffList = [];
+    }
+
     renderLegacyBox();
     renderEventList();
     renderRegEventSelect();
     renderRegs();
+    renderStaff();
   } catch (e) {
     console.error(e);
     showMessage("資料載入失敗：" + errText(e), "error");
@@ -205,14 +266,17 @@ async function loadAll() {
 
 /* ---------- 分頁切換 ---------- */
 function switchView(v) {
-  $("tabEvents").classList.toggle("active", v !== "regs");
+  $("tabEvents").classList.toggle("active", v === "events" || v === "editor");
   $("tabRegs").classList.toggle("active", v === "regs");
+  $("tabStaff").classList.toggle("active", v === "staff");
   $("eventsView").classList.toggle("hidden", v !== "events");
   $("editorView").classList.toggle("hidden", v !== "editor");
   $("regsView").classList.toggle("hidden", v !== "regs");
+  $("staffView").classList.toggle("hidden", v !== "staff");
 }
 $("tabEvents").onclick = () => switchView("events");
 $("tabRegs").onclick = () => { renderRegs(); switchView("regs"); };
+$("tabStaff").onclick = () => { renderStaff(); switchView("staff"); };
 
 /* =====================================================
    活動列表
@@ -463,6 +527,58 @@ function renderRegEventSelect() {
 $("regEventSelect").onchange = () => { regEventId = $("regEventSelect").value; $("platinumFilter").value = ""; renderRegs(); };
 $("regSearch").oninput = renderRegs;
 $("platinumFilter").onchange = renderRegs;
+$("apFilter").onchange = renderRegs;
+
+/* ----- 審核／報到狀態 ----- */
+function passOf(r) { return r.passToken ? passes[r.passToken] : null; }
+function isApproved(r) { const p = passOf(r); return r.approval === "approved" && !!p && p.valid !== false; }
+function isCheckedIn(r) { const p = passOf(r); return !!p && p.checkedIn === true; }
+
+function newToken() {
+  const a = new Uint8Array(16);
+  crypto.getRandomValues(a);
+  return [...a].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function passName(r, ev) {
+  const f0 = ev?.fields?.[0];
+  return (f0 && r[f0.key]) || r.googleName || r.email || "";
+}
+
+async function approveReg(r, ev) {
+  let token = r.passToken;
+  const base = {
+    regId: r.id,
+    eventId: r.eventId || "",
+    eventTitle: ev.title || r.eventTitle || "",
+    name: String(passName(r, ev)),
+    email: r.email || "",
+    valid: true
+  };
+  if (!token) {
+    token = newToken();
+    const full = { ...base, checkedIn: false, checkedInAt: null, checkedInBy: "", createdAt: serverTimestamp() };
+    await setDoc(doc(db, "passes", token), full);
+    passes[token] = { ...base, checkedIn: false };
+  } else {
+    await setDoc(doc(db, "passes", token), base, { merge: true });
+    passes[token] = { checkedIn: false, ...(passes[token] || {}), ...base };
+  }
+  await updateDoc(doc(db, "registrations", r.id), {
+    approval: "approved", passToken: token, approvedAt: serverTimestamp()
+  });
+  r.approval = "approved";
+  r.passToken = token;
+}
+
+async function revokeReg(r) {
+  if (r.passToken) {
+    await updateDoc(doc(db, "passes", r.passToken), { valid: false });
+    if (passes[r.passToken]) passes[r.passToken].valid = false;
+  }
+  await updateDoc(doc(db, "registrations", r.id), { approval: "pending" });
+  r.approval = "pending";
+}
 
 function currentRegs() {
   const ev = getRegEvent();
@@ -470,12 +586,26 @@ function currentRegs() {
   const list = ev.id === LEGACY_EVENT.id ? legacyRegs() : regs.filter(r => r.eventId === ev.id);
   const kw = $("regSearch").value.trim().toLowerCase();
   const pf = $("platinumFilter").value;
+  const af = $("apFilter").value;
   return list.filter(r => {
     if (pf && r.platinum !== pf) return false;
+    if (af === "pending" && isApproved(r)) return false;
+    if (af === "approved" && !isApproved(r)) return false;
+    if (af === "in" && !isCheckedIn(r)) return false;
+    if (af === "notin" && !(isApproved(r) && !isCheckedIn(r))) return false;
     if (!kw) return true;
     const text = [r.email, r.googleName, r.platinum, ...(ev.fields || []).map(f => r[f.key])].join(" ").toLowerCase();
     return text.includes(kw);
   });
+}
+
+function statusCell(r) {
+  if (!isApproved(r)) return `<span class="ap ap-wait">⏳ 待審核</span>`;
+  if (isCheckedIn(r)) {
+    const p = passOf(r);
+    return `<span class="ap ap-in">📍 已報到</span><div class="readonly" style="font-size:11px">${esc(tsText(p.checkedInAt))}<br>${esc(p.checkedInBy || "")}</div>`;
+  }
+  return `<span class="ap ap-ok">✅ 已通過</span>`;
 }
 
 function renderRegs() {
@@ -483,6 +613,8 @@ function renderRegs() {
   $("statAll").textContent = regs.length;
   if (!ev) {
     $("statTotal").textContent = 0;
+    $("statApproved").textContent = 0;
+    $("statCheckedIn").textContent = 0;
     $("fieldStats").innerHTML = "";
     $("regHead").innerHTML = "";
     $("regBody").innerHTML = `<tr><td class="empty">請先建立活動。</td></tr>`;
@@ -491,6 +623,8 @@ function renderRegs() {
 
   const all = ev.id === LEGACY_EVENT.id ? legacyRegs() : regs.filter(r => r.eventId === ev.id);
   $("statTotal").textContent = all.length;
+  $("statApproved").textContent = all.filter(isApproved).length;
+  $("statCheckedIn").textContent = all.filter(r => isApproved(r) && isCheckedIn(r)).length;
   $("fieldStats").innerHTML = statsHtml(ev.fields || [], all);
 
   // Platinum 篩選
@@ -504,26 +638,30 @@ function renderRegs() {
 
   const list = currentRegs();
   const fields = ev.fields || [];
-  $("regHead").innerHTML = `<tr><th>#</th><th>Google Email</th>` +
+  $("regHead").innerHTML = `<tr><th>#</th><th>審核／報到</th><th>Google Email</th>` +
     fields.map(f => `<th>${esc(f.label)}</th>`).join("") +
     (showPt ? `<th>Platinum</th>` : "") +
     (ev.receiptRequired ? `<th>收據</th>` : "") +
     `<th>報名時間</th><th>操作</th></tr>`;
 
   if (!list.length) {
-    $("regBody").innerHTML = `<tr><td colspan="${fields.length + 6}" class="empty">目前沒有符合條件的報名資料。</td></tr>`;
+    $("regBody").innerHTML = `<tr><td colspan="${fields.length + 7}" class="empty">目前沒有符合條件的報名資料。</td></tr>`;
     return;
   }
 
   $("regBody").innerHTML = list.map((r, i) => `
     <tr data-id="${esc(r.id)}">
       <td>${i + 1}</td>
+      <td>${statusCell(r)}</td>
       <td class="readonly">${esc(r.email || "")}</td>
       ${fields.map(f => `<td>${controlHtml(f, r[f.key], "cell")}</td>`).join("")}
       ${showPt ? `<td><select name="__platinum"><option value="">未選</option>${Object.keys(PLATINUM_UIDS).map(n => `<option ${r.platinum === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></td>` : ""}
       ${ev.receiptRequired ? `<td>${r.receiptDriveUrl ? `<a href="${esc(r.receiptDriveUrl)}" target="_blank" rel="noopener">查看</a>` : "—"}</td>` : ""}
       <td class="readonly">${esc(tsText(r.createdAt))}</td>
       <td><div class="row-actions">
+        ${ev.id === LEGACY_EVENT.id ? "" : (isApproved(r)
+          ? `<button class="btn btn-sm btn-secondary" data-act="revoke">↩ 取消通過</button>${isCheckedIn(r) ? `<button class="btn btn-sm btn-secondary" data-act="undoin">撤銷報到</button>` : ""}`
+          : `<button class="btn btn-sm btn-orange" data-act="approve">✅ 審核通過</button>`)}
         <button class="btn btn-sm btn-primary" data-act="save">儲存</button>
         <button class="btn btn-sm btn-secondary" data-act="reset">還原</button>
         <button class="btn btn-sm btn-danger" data-act="delete">🗑 刪除</button>
@@ -541,6 +679,41 @@ $("regBody").addEventListener("click", async e => {
   if (!r || !ev) return;
 
   if (btn.dataset.act === "reset") return renderRegs();
+
+  if (btn.dataset.act === "approve") {
+    btn.disabled = true;
+    try {
+      await approveReg(r, ev);
+      renderRegs();
+      showMessage("已審核通過，報名者的頁面會出現報到 QR code。", "success");
+    } catch (err) {
+      console.error(err);
+      btn.disabled = false;
+      showMessage("審核失敗：" + errText(err) + "（請確認 Firestore Rules 已加入 passes）", "error");
+    }
+    return;
+  }
+
+  if (btn.dataset.act === "revoke") {
+    if (!confirm("確定取消這位報名者的審核通過？\n他的 QR code 會立即失效。")) return;
+    try {
+      await revokeReg(r);
+      renderRegs();
+      showMessage("已取消通過，QR code 已失效。", "success");
+    } catch (err) { showMessage("操作失敗：" + errText(err), "error"); }
+    return;
+  }
+
+  if (btn.dataset.act === "undoin") {
+    if (!confirm("確定撤銷這位報名者的報到紀錄？")) return;
+    try {
+      await updateDoc(doc(db, "passes", r.passToken), { checkedIn: false, checkedInAt: null, checkedInBy: "" });
+      Object.assign(passes[r.passToken], { checkedIn: false, checkedInAt: null, checkedInBy: "" });
+      renderRegs();
+      showMessage("已撤銷報到。", "success");
+    } catch (err) { showMessage("操作失敗：" + errText(err), "error"); }
+    return;
+  }
 
   if (btn.dataset.act === "save") {
     const data = readValues(tr, ev.fields || []);
@@ -562,6 +735,9 @@ $("regBody").addEventListener("click", async e => {
     if (!confirm(`⚠️ 第一次確認\n\n即將刪除「${ev.title}」的報名資料：\n${label}\n${r.email || ""}\n\n刪除後無法復原，確定繼續嗎？`)) return;
     if (!confirm("🚨 第二次確認\n\n真的要永久刪除嗎？按「確定」才會刪除。")) return;
     try {
+      if (r.passToken) {
+        try { await deleteDoc(doc(db, "passes", r.passToken)); delete passes[r.passToken]; } catch (_) {}
+      }
       await deleteDoc(doc(db, "registrations", id));
       regs = regs.filter(x => x.id !== id);
       renderEventList(); renderRegEventSelect(); renderRegs(); renderLegacyBox();
@@ -569,6 +745,26 @@ $("regBody").addEventListener("click", async e => {
     } catch (err) { showMessage("刪除失敗：" + errText(err), "error"); }
   }
 });
+
+/* ----- 批次通過 ----- */
+$("approveAllBtn").onclick = async () => {
+  const ev = getRegEvent();
+  if (!ev || ev.id === LEGACY_EVENT.id) return showMessage("請先選擇一個正式活動。", "warning");
+  const targets = currentRegs().filter(r => !isApproved(r));
+  if (!targets.length) return showMessage("目前清單沒有待審核的資料。", "info");
+  if (!confirm(`確定一次通過目前清單中的 ${targets.length} 筆待審核資料？`)) return;
+  $("approveAllBtn").disabled = true;
+  let ok = 0;
+  try {
+    for (const r of targets) { await approveReg(r, ev); ok++; }
+    showMessage(`已通過 ${ok} 筆。`, "success");
+  } catch (err) {
+    console.error(err);
+    showMessage(`已通過 ${ok} 筆，之後發生錯誤：` + errText(err), "error");
+  }
+  $("approveAllBtn").disabled = false;
+  renderRegs();
+};
 
 /* ---------- CSV ---------- */
 $("exportBtn").onclick = () => {
@@ -578,12 +774,19 @@ $("exportBtn").onclick = () => {
   const header = ["Google Email", ...fields.map(f => f.label)];
   if (ev.platinumEnabled) header.push("Platinum");
   if (ev.receiptRequired) header.push("收據連結");
-  header.push("報名時間");
+  header.push("審核狀態", "報到狀態", "報到時間", "報到人員", "報名時間");
   const rows = [header, ...currentRegs().map(r => {
+    const p = passOf(r);
     const row = [r.email, ...fields.map(f => r[f.key])];
     if (ev.platinumEnabled) row.push(r.platinum);
     if (ev.receiptRequired) row.push(r.receiptDriveUrl);
-    row.push(tsText(r.createdAt));
+    row.push(
+      isApproved(r) ? "已通過" : "待審核",
+      isCheckedIn(r) ? "已報到" : "未報到",
+      isCheckedIn(r) ? tsText(p.checkedInAt) : "",
+      isCheckedIn(r) ? (p.checkedInBy || "") : "",
+      tsText(r.createdAt)
+    );
     return row;
   })];
   const csv = "\uFEFF" + rows.map(row => row.map(v => `"${String(v ?? "").replaceAll('"', '""')}"`).join(",")).join("\n");
@@ -593,6 +796,53 @@ $("exportBtn").onclick = () => {
   a.click();
   URL.revokeObjectURL(a.href);
 };
+
+/* =====================================================
+   報到工作人員
+===================================================== */
+function renderStaff() {
+  if (!staffList.length) {
+    $("staffList").innerHTML = `<div class="empty">尚未新增任何工作人員。</div>`;
+    return;
+  }
+  $("staffList").innerHTML = staffList.map(s => `
+    <div class="staff-row" data-id="${esc(s.id)}">
+      <div><b>${esc(s.email || s.id)}</b><div class="muted" style="font-size:12px">新增時間：${esc(tsText(s.addedAt))}</div></div>
+      <button class="btn btn-sm btn-danger" data-rmstaff="1">移除</button>
+    </div>`).join("");
+}
+
+$("addStaffBtn").onclick = async () => {
+  const email = $("staffEmail").value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return alert("請輸入正確的 Email。");
+  if (email === ADMIN_EMAIL.toLowerCase()) return alert("管理員本身不需要加入名單。");
+  $("addStaffBtn").disabled = true;
+  try {
+    await setDoc(doc(db, "staff", email), { email, addedAt: serverTimestamp(), addedBy: adminUser?.email || "" });
+    $("staffEmail").value = "";
+    const ss = await getDocs(collection(db, "staff"));
+    staffList = ss.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderStaff();
+    showMessage(`已新增工作人員：${email}`, "success");
+  } catch (err) {
+    console.error(err);
+    showMessage("新增失敗：" + errText(err) + "（請確認 Firestore Rules 已加入 staff）", "error");
+  }
+  $("addStaffBtn").disabled = false;
+};
+
+$("staffList").addEventListener("click", async e => {
+  const b = e.target.closest("[data-rmstaff]");
+  if (!b) return;
+  const id = b.closest("[data-id]").dataset.id;
+  if (!confirm(`確定移除工作人員「${id}」？`)) return;
+  try {
+    await deleteDoc(doc(db, "staff", id));
+    staffList = staffList.filter(s => s.id !== id);
+    renderStaff();
+    showMessage("已移除。", "success");
+  } catch (err) { showMessage("移除失敗：" + errText(err), "error"); }
+});
 
 /* =====================================================
    舊資料遷移（舊 registrations / shirtOrders → 指定活動）

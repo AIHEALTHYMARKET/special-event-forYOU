@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>報到掃描｜BS 活動報名中心</title>
+<link rel="stylesheet" href="css/common.css">
+<style>
+  #reader{width:100%;max-width:420px;margin:0 auto;border-radius:16px;overflow:hidden}
+  .res{margin-top:14px;padding:18px;border-radius:16px;text-align:center;font-weight:800}
+  .res .big{font-size:22px;margin-bottom:4px}
+  .res .sub{font-weight:600;font-size:14px}
+  .res-ok{background:#e7f5dc;color:#2f6b3c}
+  .res-dup{background:#fff3c4;color:#7a5f10}
+  .res-bad{background:#fde2e2;color:#b42323}
+  .log-row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #e5eee9;font-size:14px}
+  .manual{display:flex;gap:8px;margin-top:12px}
+  .manual input{flex:1;padding:12px;border:1.5px solid #d8e8e1;border-radius:12px;min-width:0}
+  .manual button{width:auto;padding:0 18px}
+</style>
+</head>
+<body>
+<main class="container">
+
+  <section class="card hero" style="padding:24px 16px">
+    <div class="badge">📷 CHECK-IN</div>
+    <h1>報到掃描</h1>
+    <p class="muted">限管理員與指定工作人員使用</p>
+  </section>
+
+  <section class="card" id="loginCard">
+    <h2>🔐 Google 登入</h2>
+    <p class="muted">請使用管理員提供給你的 Google 帳號登入。</p>
+    <button class="btn-primary" id="loginBtn">使用 Google 登入</button>
+    <div id="loginStatus" class="status"></div>
+  </section>
+
+  <section class="card hidden" id="scanCard">
+    <div class="muted" id="who" style="margin-bottom:10px"></div>
+    <div id="reader"></div>
+    <div id="camMsg" class="muted" style="text-align:center;margin-top:8px"></div>
+    <div id="result"></div>
+
+    <div class="manual">
+      <input id="manualInput" placeholder="掃不到時，可貼上 QR 連結或報到代碼">
+      <button class="btn-primary" id="manualBtn">報到</button>
+    </div>
+    <button class="btn-secondary" id="logoutBtn" style="margin-top:14px">登出</button>
+  </section>
+
+  <section class="card hidden" id="logCard">
+    <h2>🕘 本次掃描紀錄</h2>
+    <div id="log"></div>
+  </section>
+
+  <section class="card hidden" id="denyCard">
+    <div class="closed-box">這個帳號沒有報到權限。<br>請聯絡管理員把你的 Google Email 加入工作人員名單。</div>
+    <button class="btn-secondary" id="denyLogout" style="margin-top:12px">登出並換帳號</button>
+  </section>
+
+  <a href="index.html" class="btn btn-secondary">← 返回活動頁</a>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script type="module">
+import { auth, db } from "./js/firebase-config.js";
+import {
+  GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
+import {
+  doc, getDoc, runTransaction, serverTimestamp
+} from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
+import { ADMIN_EMAIL, esc, tsText } from "./js/shared.js";
+
+const $ = id => document.getElementById(id);
+let scanner = null, busy = false, me = null;
+
+$("loginBtn").onclick = async () => {
+  $("loginBtn").disabled = true;
+  try {
+    const p = new GoogleAuthProvider();
+    p.setCustomParameters({ prompt: "select_account" });
+    await signInWithPopup(auth, p);
+  } catch (e) {
+    $("loginStatus").className = "status error";
+    $("loginStatus").textContent = "登入失敗：" + (e.message || "");
+  }
+  $("loginBtn").disabled = false;
+};
+const doLogout = async () => { await stopScanner(); await signOut(auth); };
+$("logoutBtn").onclick = doLogout;
+$("denyLogout").onclick = doLogout;
+
+function show(card) {
+  ["loginCard", "scanCard", "logCard", "denyCard"].forEach(i => $(i).classList.add("hidden"));
+  card.forEach(i => $(i).classList.remove("hidden"));
+}
+
+async function isAllowed(user) {
+  if (!user.email) return false;
+  if (user.email === ADMIN_EMAIL) return true;
+  try {
+    const s = await getDoc(doc(db, "staff", user.email.toLowerCase()));
+    return s.exists();
+  } catch (e) { console.error(e); return false; }
+}
+
+onAuthStateChanged(auth, async user => {
+  if (!user) { me = null; await stopScanner(); show(["loginCard"]); return; }
+  if (!(await isAllowed(user))) { me = null; show(["denyCard"]); return; }
+  me = user;
+  $("who").textContent = "報到人員：" + user.email;
+  show(["scanCard", "logCard"]);
+  await startScanner();
+});
+
+async function startScanner() {
+  if (scanner) return;
+  try {
+    scanner = new Html5Qrcode("reader");
+    await scanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 240, height: 240 } },
+      text => onDecode(text),
+      () => {}
+    );
+    $("camMsg").textContent = "把報名者的 QR code 對準方框";
+  } catch (e) {
+    console.error(e);
+    scanner = null;
+    $("camMsg").textContent = "無法開啟鏡頭：請允許瀏覽器使用相機（需 HTTPS），或使用下方手動輸入。";
+  }
+}
+async function stopScanner() {
+  if (!scanner) return;
+  try { await scanner.stop(); scanner.clear(); } catch {}
+  scanner = null;
+}
+
+function parseToken(text) {
+  const t = String(text || "").trim();
+  if (t.startsWith("BSCI:")) return t.slice(5).trim();
+  try { const u = new URL(t); const k = u.searchParams.get("t"); if (k) return k.trim(); } catch {}
+  return t;
+}
+
+async function onDecode(text) {
+  if (busy) return;
+  busy = true;
+  await handle(text);
+  setTimeout(() => { busy = false; }, 2500);
+}
+
+$("manualBtn").onclick = async () => {
+  const v = $("manualInput").value;
+  if (!v.trim() || busy) return;
+  busy = true;
+  await handle(v);
+  $("manualInput").value = "";
+  busy = false;
+};
+
+function result(cls, big, sub) {
+  $("result").innerHTML = `<div class="res ${cls}"><div class="big">${big}</div><div class="sub">${sub}</div></div>`;
+}
+const logs = [];
+function addLog(icon, name, note) {
+  logs.unshift({ icon, name, note, t: new Date().toLocaleTimeString() });
+  $("log").innerHTML = logs.slice(0, 30).map(l =>
+    `<div class="log-row"><span>${l.icon} ${esc(l.name)} <span class="muted">${esc(l.note)}</span></span><span class="muted">${esc(l.t)}</span></div>`).join("");
+}
+
+async function handle(raw) {
+  const token = parseToken(raw);
+  if (!/^[a-f0-9]{32}$/.test(token)) {
+    result("res-bad", "❌ 無效的 QR code", "這不是本系統的報到碼");
+    addLog("❌", "無效 QR", "");
+    return;
+  }
+  try {
+    const ref = doc(db, "passes", token);
+    const out = await runTransaction(db, async tx => {
+      const s = await tx.get(ref);
+      if (!s.exists()) return { state: "invalid" };
+      const d = s.data();
+      if (d.valid === false) return { state: "revoked", d };
+      if (d.checkedIn) return { state: "dup", d };
+      tx.update(ref, { checkedIn: true, checkedInAt: serverTimestamp(), checkedInBy: me.email });
+      return { state: "ok", d };
+    });
+    const d = out.d || {};
+    const who = `${esc(d.name || "")}<br>${esc(d.eventTitle || "")}`;
+    if (out.state === "ok") {
+      result("res-ok", "✅ 報到成功", who);
+      addLog("✅", d.name || "", d.eventTitle || "");
+      if (navigator.vibrate) navigator.vibrate(120);
+    } else if (out.state === "dup") {
+      result("res-dup", "⚠️ 已經報到過了", `${who}<br>${esc(tsText(d.checkedInAt))}（${esc(d.checkedInBy || "")}）`);
+      addLog("⚠️", d.name || "", "重複掃描");
+    } else if (out.state === "revoked") {
+      result("res-bad", "🚫 此報到碼已失效", `${who}<br>尚未通過審核或已被取消`);
+      addLog("🚫", d.name || "", "已失效");
+    } else {
+      result("res-bad", "❌ 找不到這張報到憑證", "請確認 QR code 是否正確");
+      addLog("❌", "查無資料", "");
+    }
+  } catch (e) {
+    console.error(e);
+    const t = /permission/i.test(e?.message || e?.code || "") ? "沒有權限（請確認 Firestore Rules 已更新，且你在工作人員名單內）" : (e.message || "未知錯誤");
+    result("res-bad", "❌ 報到失敗", esc(t));
+  }
+}
+</script>
+</body>
+</html>
