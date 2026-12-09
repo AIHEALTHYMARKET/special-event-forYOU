@@ -6,17 +6,34 @@
 <title>報到掃描｜BS 活動報名中心</title>
 <link rel="stylesheet" href="css/common.css">
 <style>
-  #reader{width:100%;max-width:420px;margin:0 auto;border-radius:16px;overflow:hidden}
-  .res{margin-top:14px;padding:18px;border-radius:16px;text-align:center;font-weight:800}
-  .res .big{font-size:22px;margin-bottom:4px}
-  .res .sub{font-weight:600;font-size:14px}
-  .res-ok{background:#e7f5dc;color:#2f6b3c}
-  .res-dup{background:#fff3c4;color:#7a5f10}
-  .res-bad{background:#fde2e2;color:#b42323}
-  .log-row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #e5eee9;font-size:14px}
+  .scanwrap{position:relative;width:100%;max-width:420px;min-height:300px;margin:0 auto;border-radius:16px;overflow:hidden;background:#101816}
+  #reader{width:100%}
+  #reader video{border-radius:16px}
+
+  /* 疊加在鏡頭畫面上的結果 */
+  #ov{
+    position:absolute;inset:0;z-index:10;display:none;
+    flex-direction:column;align-items:center;justify-content:center;gap:6px;
+    padding:18px;text-align:center;color:#fff;cursor:pointer;
+    animation:pop .18s ease-out;
+  }
+  #ov.show{display:flex}
+  #ov .ic{font-size:76px;line-height:1}
+  #ov .tt{font-size:28px;font-weight:900;letter-spacing:1px}
+  #ov .nm{font-size:22px;font-weight:800;word-break:break-word}
+  #ov .sb{font-size:14px;font-weight:600;opacity:.95;line-height:1.6}
+  #ov .hint{margin-top:8px;font-size:12px;opacity:.8}
+  .ov-ok{background:rgba(22,163,74,.93)}
+  .ov-dup{background:rgba(217,119,6,.94)}
+  .ov-bad{background:rgba(220,38,38,.94)}
+  @keyframes pop{from{transform:scale(.94);opacity:.4}to{transform:scale(1);opacity:1}}
+
+  .tools{display:flex;gap:8px;margin-top:12px}
+  .tools button{flex:1;width:auto}
   .manual{display:flex;gap:8px;margin-top:12px}
   .manual input{flex:1;padding:12px;border:1.5px solid #d8e8e1;border-radius:12px;min-width:0}
   .manual button{width:auto;padding:0 18px}
+  .log-row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #e5eee9;font-size:14px}
 </style>
 </head>
 <body>
@@ -37,15 +54,22 @@
 
   <section class="card hidden" id="scanCard">
     <div class="muted" id="who" style="margin-bottom:10px"></div>
-    <div id="reader"></div>
+
+    <div class="scanwrap">
+      <div id="reader"></div>
+      <div id="ov"></div>
+    </div>
     <div id="camMsg" class="muted" style="text-align:center;margin-top:8px"></div>
-    <div id="result"></div>
+
+    <div class="tools">
+      <button class="btn-secondary" id="soundBtn">🔊 音效：開</button>
+      <button class="btn-secondary" id="logoutBtn">登出</button>
+    </div>
 
     <div class="manual">
       <input id="manualInput" placeholder="掃不到時，可貼上 QR 連結或報到代碼">
       <button class="btn-primary" id="manualBtn">報到</button>
     </div>
-    <button class="btn-secondary" id="logoutBtn" style="margin-top:14px">登出</button>
   </section>
 
   <section class="card hidden" id="logCard">
@@ -61,7 +85,6 @@
   <a href="index.html" class="btn btn-secondary">← 返回活動頁</a>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script type="module">
 import { auth, db } from "./js/firebase-config.js";
 import {
@@ -71,11 +94,47 @@ import {
   doc, getDoc, runTransaction, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { ADMIN_EMAIL, esc, tsText } from "./js/shared.js";
+import {
+  unlockAudio, playSuccess, playDup, playBad, isSoundOn, setSoundOn
+} from "./js/checkin-fx.js";
 
 const $ = id => document.getElementById(id);
 let scanner = null, busy = false, me = null;
+let lastToken = "", lastTime = 0, ovTimer = null;
 
+/* ---- 掃描元件：依序嘗試多個來源 ---- */
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error("load fail"));
+    document.head.appendChild(s);
+  });
+}
+async function ensureScanLib() {
+  if (window.Html5Qrcode) return true;
+  const srcs = [
+    "https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js",
+    "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js",
+    "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"
+  ];
+  for (const src of srcs) {
+    try { await loadScript(src); if (window.Html5Qrcode) return true; } catch {}
+  }
+  return false;
+}
+
+/* ---- 音效開關 ---- */
+function paintSoundBtn() { $("soundBtn").textContent = isSoundOn() ? "🔊 音效：開" : "🔇 音效：關"; }
+$("soundBtn").onclick = () => {
+  setSoundOn(!isSoundOn());
+  paintSoundBtn();
+  if (isSoundOn()) playSuccess();   // 開啟時試播一次
+};
+paintSoundBtn();
+
+/* ---- 登入 ---- */
 $("loginBtn").onclick = async () => {
+  unlockAudio();
   $("loginBtn").disabled = true;
   try {
     const p = new GoogleAuthProvider();
@@ -87,7 +146,7 @@ $("loginBtn").onclick = async () => {
   }
   $("loginBtn").disabled = false;
 };
-const doLogout = async () => { await stopScanner(); await signOut(auth); };
+const doLogout = async () => { hideOverlay(); await stopScanner(); await signOut(auth); };
 $("logoutBtn").onclick = doLogout;
 $("denyLogout").onclick = doLogout;
 
@@ -106,7 +165,7 @@ async function isAllowed(user) {
 }
 
 onAuthStateChanged(auth, async user => {
-  if (!user) { me = null; await stopScanner(); show(["loginCard"]); return; }
+  if (!user) { me = null; hideOverlay(); await stopScanner(); show(["loginCard"]); return; }
   if (!(await isAllowed(user))) { me = null; show(["denyCard"]); return; }
   me = user;
   $("who").textContent = "報到人員：" + user.email;
@@ -114,8 +173,13 @@ onAuthStateChanged(auth, async user => {
   await startScanner();
 });
 
+/* ---- 掃描器 ---- */
 async function startScanner() {
   if (scanner) return;
+  if (!(await ensureScanLib())) {
+    $("camMsg").textContent = "掃描元件無法載入（可能被網路擋住），請換個網路，或先用下方手動輸入報到。";
+    return;
+  }
   try {
     scanner = new Html5Qrcode("reader");
     await scanner.start(
@@ -146,23 +210,42 @@ function parseToken(text) {
 
 async function onDecode(text) {
   if (busy) return;
+  const token = parseToken(text);
+  // 同一張碼 4 秒內不重複處理，避免手機還對著 QR 時一直跳出
+  if (token === lastToken && Date.now() - lastTime < 4000) return;
   busy = true;
+  lastToken = token; lastTime = Date.now();
   await handle(text);
-  setTimeout(() => { busy = false; }, 2500);
 }
 
 $("manualBtn").onclick = async () => {
+  unlockAudio();
   const v = $("manualInput").value;
   if (!v.trim() || busy) return;
   busy = true;
   await handle(v);
   $("manualInput").value = "";
-  busy = false;
 };
 
-function result(cls, big, sub) {
-  $("result").innerHTML = `<div class="res ${cls}"><div class="big">${big}</div><div class="sub">${sub}</div></div>`;
+/* ---- 疊加在鏡頭上的結果 ---- */
+function hideOverlay() {
+  clearTimeout(ovTimer);
+  $("ov").classList.remove("show");
+  setTimeout(() => { busy = false; }, 600);
 }
+$("ov").onclick = hideOverlay;
+
+function showOverlay(kind, icon, title, name, sub, ms) {
+  clearTimeout(ovTimer);
+  const ov = $("ov");
+  ov.className = "show ov-" + kind;
+  ov.innerHTML = `<div class="ic">${icon}</div><div class="tt">${title}</div>` +
+    (name ? `<div class="nm">${name}</div>` : "") +
+    (sub ? `<div class="sb">${sub}</div>` : "") +
+    `<div class="hint">點一下畫面繼續掃描</div>`;
+  ovTimer = setTimeout(hideOverlay, ms);
+}
+
 const logs = [];
 function addLog(icon, name, note) {
   logs.unshift({ icon, name, note, t: new Date().toLocaleTimeString() });
@@ -173,7 +256,8 @@ function addLog(icon, name, note) {
 async function handle(raw) {
   const token = parseToken(raw);
   if (!/^[a-f0-9]{32}$/.test(token)) {
-    result("res-bad", "❌ 無效的 QR code", "這不是本系統的報到碼");
+    playBad();
+    showOverlay("bad", "❌", "無效的 QR code", "", "這不是本系統的報到碼", 3000);
     addLog("❌", "無效 QR", "");
     return;
   }
@@ -189,25 +273,33 @@ async function handle(raw) {
       return { state: "ok", d };
     });
     const d = out.d || {};
-    const who = `${esc(d.name || "")}<br>${esc(d.eventTitle || "")}`;
+    const name = esc(d.name || "");
+    const ev = esc(d.eventTitle || "");
     if (out.state === "ok") {
-      result("res-ok", "✅ 報到成功", who);
+      playSuccess();
+      showOverlay("ok", "✅", "可通過・報到成功", name, ev, 2200);
       addLog("✅", d.name || "", d.eventTitle || "");
-      if (navigator.vibrate) navigator.vibrate(120);
     } else if (out.state === "dup") {
-      result("res-dup", "⚠️ 已經報到過了", `${who}<br>${esc(tsText(d.checkedInAt))}（${esc(d.checkedInBy || "")}）`);
+      playDup();
+      showOverlay("dup", "⚠️", "已經報到過了", name,
+        `${ev}<br>${esc(tsText(d.checkedInAt))}（${esc(d.checkedInBy || "")}）`, 3200);
       addLog("⚠️", d.name || "", "重複掃描");
     } else if (out.state === "revoked") {
-      result("res-bad", "🚫 此報到碼已失效", `${who}<br>尚未通過審核或已被取消`);
+      playBad();
+      showOverlay("bad", "🚫", "不可通過・已失效", name, `${ev}<br>尚未通過審核或已被取消`, 3200);
       addLog("🚫", d.name || "", "已失效");
     } else {
-      result("res-bad", "❌ 找不到這張報到憑證", "請確認 QR code 是否正確");
+      playBad();
+      showOverlay("bad", "❌", "找不到報到憑證", "", "請確認 QR code 是否正確", 3000);
       addLog("❌", "查無資料", "");
     }
   } catch (e) {
     console.error(e);
-    const t = /permission/i.test(e?.message || e?.code || "") ? "沒有權限（請確認 Firestore Rules 已更新，且你在工作人員名單內）" : (e.message || "未知錯誤");
-    result("res-bad", "❌ 報到失敗", esc(t));
+    playBad();
+    const t = /permission/i.test(e?.message || e?.code || "")
+      ? "沒有權限（請確認 Firestore Rules 已更新，且你在工作人員名單內）"
+      : (e.message || "未知錯誤");
+    showOverlay("bad", "❌", "報到失敗", "", esc(t), 4000);
   }
 }
 </script>

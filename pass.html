@@ -7,13 +7,30 @@
 <link rel="stylesheet" href="css/common.css">
 <style>
   .pass{text-align:center}
+  .qrwrap{position:relative;display:inline-block;border-radius:14px;overflow:hidden}
   .qrimg{display:inline-block;background:#fff;padding:12px;border-radius:14px;border:1px solid #dcebe5;line-height:0}
   .qrimg img,.qrimg canvas{max-width:100%;height:auto}
   .pass .name{font-size:24px;font-weight:900;margin:6px 0 2px}
   .pass .st{display:inline-block;margin-top:12px;padding:7px 18px;border-radius:99px;font-weight:800}
   .st-ok{background:#e7f5dc;color:#3d7a4a}
   .st-in{background:#dbeafe;color:#1d4ed8}
-  .st-bad{background:#fde2e2;color:#b42323}
+
+  /* 疊加在 QR code 上的提醒 */
+  .qr-ov{
+    position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;
+    gap:4px;color:#fff;text-align:center;border-radius:14px;padding:10px;
+  }
+  .qr-ov.show{display:flex}
+  .qr-ov .ic{font-size:64px;line-height:1}
+  .qr-ov .tt{font-size:26px;font-weight:900;letter-spacing:1px}
+  .qr-ov .sb{font-size:13px;font-weight:600;opacity:.95}
+  .ov-big{background:rgba(22,163,74,.95);animation:pop .25s ease-out}
+  .ov-stamp{background:rgba(37,99,235,.88)}
+  .ov-stamp .ic{font-size:48px}
+  .ov-stamp .tt{font-size:22px}
+  @keyframes pop{from{transform:scale(.9);opacity:.3}to{transform:scale(1);opacity:1}}
+
+  .snd{margin-top:14px;padding:8px 16px;border:1px solid #cfe7dc;border-radius:99px;background:#f2f7f4;color:#4d6b60;font-size:13px;font-weight:700;cursor:pointer}
 </style>
 </head>
 <body>
@@ -27,7 +44,8 @@
 <script type="module">
 import { db } from "./js/firebase-config.js";
 import { doc, onSnapshot } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
-import { esc } from "./js/shared.js";
+import { esc, tsText } from "./js/shared.js";
+import { unlockAudio, audioReady, playSuccess, isSoundOn, setSoundOn } from "./js/checkin-fx.js";
 
 const box = document.getElementById("box");
 
@@ -57,15 +75,45 @@ function drawQr(el, text, size) {
 }
 const token = (new URLSearchParams(location.search).get("t") || "").trim();
 
+let drawn = false, prevIn = null, ovTimer = null;
+
 function bad(text) {
+  drawn = false; prevIn = null; clearTimeout(ovTimer);
   box.innerHTML = `<div style="font-size:42px">⚠️</div><h2>${esc(text)}</h2>
     <p class="muted">如有疑問，請聯絡主辦單位。</p>`;
+}
+
+/* ---- 疊加在 QR 上的提醒 ---- */
+function showBig() {
+  const ov = document.getElementById("ov");
+  if (!ov) return;
+  ov.className = "qr-ov show ov-big";
+  ov.innerHTML = `<div class="ic">✅</div><div class="tt">報到完成！</div><div class="sb">歡迎參加</div>`;
+}
+function showStamp(p) {
+  const ov = document.getElementById("ov");
+  if (!ov) return;
+  ov.className = "qr-ov show ov-stamp";
+  ov.innerHTML = `<div class="ic">📍</div><div class="tt">已報到</div>` +
+    (p?.checkedInAt ? `<div class="sb">${esc(tsText(p.checkedInAt))}</div>` : "");
+}
+function hideOv() {
+  clearTimeout(ovTimer);
+  const ov = document.getElementById("ov");
+  if (ov) ov.className = "qr-ov";
+}
+
+function paintSoundBtn() {
+  const b = document.getElementById("snd");
+  if (!b) return;
+  if (!isSoundOn()) b.textContent = "🔇 提示音已關閉（點一下開啟）";
+  else if (audioReady()) b.textContent = "🔔 報到提示音：已開啟";
+  else b.textContent = "🔔 點一下開啟報到提示音";
 }
 
 if (!/^[a-f0-9]{32}$/.test(token)) {
   bad("這不是有效的報到連結");
 } else {
-  let drawn = false;
   onSnapshot(doc(db, "passes", token), async snap => {
     if (!snap.exists()) return bad("找不到這張報到憑證");
     const p = snap.data();
@@ -77,18 +125,52 @@ if (!/^[a-f0-9]{32}$/.test(token)) {
         <div class="badge">🎫 活動報到</div>
         <h2 style="margin-top:8px">${esc(p.eventTitle || "")}</h2>
         <div class="name">${esc(p.name || "")}</div>
-        <div class="qrimg" id="qr"></div>
+        <div class="qrwrap">
+          <div class="qrimg" id="qr"></div>
+          <div class="qr-ov" id="ov"></div>
+        </div>
         <div><span class="st" id="st"></span></div>
-        <p class="muted" style="margin-top:14px;font-size:13px">活動當天請向工作人員出示此 QR code 掃描報到。<br>建議把螢幕亮度調高。</p>`;
+        <div><button class="snd" id="snd" type="button"></button></div>
+        <p class="muted" style="margin-top:14px;font-size:13px">活動當天請向工作人員出示此 QR code 掃描報到。<br>掃描成功後，這個畫面會自動更新，不需要重新整理。<br>建議把螢幕亮度調高。</p>`;
+      document.getElementById("snd").onclick = () => {
+        if (!isSoundOn()) setSoundOn(true);
+        unlockAudio();
+        playSuccess();
+        paintSoundBtn();
+      };
+      paintSoundBtn();
       if (await ensureQr()) {
         drawQr(document.getElementById("qr"), "BSCI:" + token, 280);
       } else {
         document.getElementById("qr").innerHTML = `<div style="line-height:1.6;font-size:13px;padding:8px">QR 元件無法載入，請換個網路或瀏覽器再試。</div>`;
       }
     }
+
+    const nowIn = !!p.checkedIn;
     const st = document.getElementById("st");
-    st.className = "st " + (p.checkedIn ? "st-in" : "st-ok");
-    st.textContent = p.checkedIn ? "📍 已完成報到" : "✅ 審核通過・尚未報到";
+    if (st) {
+      st.className = "st " + (nowIn ? "st-in" : "st-ok");
+      st.textContent = nowIn ? "📍 已完成報到" : "✅ 審核通過・尚未報到";
+    }
+
+    if (nowIn) {
+      if (prevIn === false) {
+        // 就在剛剛被掃描：大提醒 + 音效，3 秒後變成「已報到」印章
+        showBig();
+        playSuccess();
+        clearTimeout(ovTimer);
+        ovTimer = setTimeout(() => showStamp(p), 3000);
+      } else if (prevIn === null) {
+        // 打開頁面時已經報到過：直接顯示「已報到」
+        showStamp(p);
+      } else {
+        showStamp(p);
+      }
+    } else {
+      hideOv();   // 管理員撤銷報到
+    }
+    prevIn = nowIn;
+    paintSoundBtn();
   }, err => {
     console.error(err);
     bad("無法讀取報到憑證");

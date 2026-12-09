@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="css/common.css">
 <style>
   .qr-box{margin-top:14px;padding:16px;border:2px dashed #b8dccc;border-radius:18px;background:#f9fefb;text-align:center}
+  .qrwrap{position:relative;display:inline-block;border-radius:12px;overflow:hidden}
   .qrimg{display:inline-block;background:#fff;padding:10px;border-radius:12px;line-height:0}
   .qrimg img,.qrimg canvas{max-width:100%;height:auto}
   .qr-state{display:inline-block;margin-top:8px;padding:5px 14px;border-radius:99px;font-weight:800;font-size:14px}
@@ -15,6 +16,21 @@
   .qr-wait{background:#fff3c4;color:#7a5f10}
   .qr-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:12px}
   .qr-actions .btn{width:auto;flex:1;min-width:140px}
+
+  /* 疊加在 QR code 上的提醒 */
+  .qr-ov{
+    position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;
+    gap:4px;color:#fff;text-align:center;border-radius:12px;padding:8px;
+  }
+  .qr-ov.show{display:flex}
+  .qr-ov .ic{font-size:56px;line-height:1}
+  .qr-ov .tt{font-size:24px;font-weight:900;letter-spacing:1px}
+  .qr-ov .sb{font-size:12px;font-weight:600;opacity:.95}
+  .ov-big{background:rgba(22,163,74,.95);animation:pop .25s ease-out}
+  .ov-stamp{background:rgba(37,99,235,.88)}
+  .ov-stamp .ic{font-size:42px}
+  .ov-stamp .tt{font-size:20px}
+  @keyframes pop{from{transform:scale(.9);opacity:.3}to{transform:scale(1);opacity:1}}
 </style>
 </head>
 <body>
@@ -50,11 +66,15 @@ import {
   GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import {
-  collection, query, where, getDocs, getDoc, doc
+  collection, query, where, getDocs, getDoc, onSnapshot, doc
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { esc, tsText, loadEvents, PRESET_FIELDS } from "./js/shared.js";
+import { unlockAudio, playSuccess } from "./js/checkin-fx.js";
 
 const $ = id => document.getElementById(id);
+let liveUnsubs = [];     // 即時監聽，重新載入或登出時要關掉
+
+function stopLive() { liveUnsubs.forEach(f => { try { f(); } catch {} }); liveUnsubs = []; }
 
 /* ---- QR 元件：依序嘗試多個來源 ---- */
 function loadScript(src) {
@@ -82,6 +102,7 @@ function drawQr(el, text, size) {
 }
 
 $("loginButton").onclick = async () => {
+  unlockAudio();
   try {
     $("loginButton").disabled = true;
     $("loginButton").textContent = "正在登入……";
@@ -94,7 +115,7 @@ $("loginButton").onclick = async () => {
     $("loginButton").textContent = "使用 Google 登入";
   }
 };
-$("logoutButton").onclick = () => signOut(auth).catch(() => alert("登出失敗，請稍後再試。"));
+$("logoutButton").onclick = () => { stopLive(); signOut(auth).catch(() => alert("登出失敗，請稍後再試。")); };
 
 function row(label, value) {
   return `<div class="record-row"><div class="record-label">${esc(label)}</div><div class="record-value">${esc(value || "—")}</div></div>`;
@@ -128,15 +149,37 @@ function renderRecord(r, ev) {
   return html + `</div>`;
 }
 
-// 依 passes 文件的實際內容顯示 QR code
-async function hydratePassBoxes(records) {
+/* ---- 疊加在 QR 上的提醒 ---- */
+function paintState(box, checkedIn) {
+  const st = box.querySelector(".qr-state");
+  if (!st) return;
+  st.className = "qr-state " + (checkedIn ? "qr-in" : "qr-ok");
+  st.textContent = checkedIn ? "📍 已完成報到" : "✅ 審核通過，活動當天出示此 QR code";
+}
+function setOv(box, mode, p) {
+  const ov = box.querySelector(".qr-ov");
+  if (!ov) return;
+  clearTimeout(box._ovTimer);
+  if (mode === "none") { ov.className = "qr-ov"; return; }
+  if (mode === "big") {
+    ov.className = "qr-ov show ov-big";
+    ov.innerHTML = `<div class="ic">✅</div><div class="tt">報到完成！</div><div class="sb">歡迎參加</div>`;
+    return;
+  }
+  ov.className = "qr-ov show ov-stamp";
+  ov.innerHTML = `<div class="ic">📍</div><div class="tt">已報到</div>` +
+    (p?.checkedInAt ? `<div class="sb">${esc(tsText(p.checkedInAt))}</div>` : "");
+}
+
+// 依 passes 文件的實際內容顯示 QR code，並即時監聽報到狀態
+async function hydratePassBoxes() {
   const qrReady = await ensureQr();
+  const waiting = `<div class="qr-state qr-wait">⏳ 審核中</div>
+    <div class="muted" style="margin-top:8px">管理員審核通過後，這裡會出現你的報到 QR code。</div>`;
   const boxes = document.querySelectorAll("[data-pass-box]");
   for (const box of boxes) {
     const regId = box.dataset.passBox;
     const token = box.dataset.token;
-    const waiting = `<div class="qr-state qr-wait">⏳ 審核中</div>
-      <div class="muted" style="margin-top:8px">管理員審核通過後，這裡會出現你的報到 QR code。</div>`;
     if (!token) { box.innerHTML = waiting; continue; }
     try {
       const snap = await getDoc(doc(db, "passes", token));
@@ -146,19 +189,48 @@ async function hydratePassBoxes(records) {
       const url = passUrl(token);
       box.innerHTML = `
         <div style="font-weight:900;font-size:17px;margin-bottom:10px">🎫 我的報到 QR code</div>
-        <div class="qrimg"></div>
-        <div><span class="qr-state ${p.checkedIn ? "qr-in" : "qr-ok"}">${p.checkedIn ? "📍 已完成報到" : "✅ 審核通過，活動當天出示此 QR code"}</span></div>
+        <div class="qrwrap">
+          <div class="qrimg"></div>
+          <div class="qr-ov"></div>
+        </div>
+        <div><span class="qr-state"></span></div>
         <div class="qr-actions">
           <button class="btn btn-secondary" data-copy="${esc(url)}">🔗 複製 QR 連結</button>
           <button class="btn btn-secondary" data-share="${esc(url)}">📤 分享</button>
           <a class="btn btn-secondary" href="${esc(url)}" target="_blank" rel="noopener">🖼 開啟全螢幕頁</a>
         </div>
-        <div class="muted" style="margin-top:8px;font-size:12px">任何拿到連結的人都能看到此 QR code，請只分享給你信任的人。</div>`;
+        <div class="muted" style="margin-top:8px;font-size:12px">任何拿到連結的人都能看到此 QR code，請只分享給你信任的人。<br>掃描報到後這裡會自動更新。</div>`;
       if (qrReady) {
         drawQr(box.querySelector(".qrimg"), "BSCI:" + token, 230);
       } else {
         box.querySelector(".qrimg").innerHTML = `<div style="line-height:1.6;font-size:13px;padding:8px">QR 元件無法載入。<br>請改用下方「開啟全螢幕頁」，或換個網路再試。</div>`;
       }
+
+      // 初始狀態
+      let prevIn = !!p.checkedIn;
+      paintState(box, prevIn);
+      if (prevIn) setOv(box, "stamp", p);
+
+      // 即時更新（被掃描後自動變化，不用重新整理）
+      const unsub = onSnapshot(doc(db, "passes", token), s => {
+        const d = s.exists() ? s.data() : null;
+        if (!d || d.valid === false || d.regId !== regId) { stopOne(); box.innerHTML = waiting; return; }
+        const nowIn = !!d.checkedIn;
+        paintState(box, nowIn);
+        if (nowIn && !prevIn) {
+          setOv(box, "big", d);
+          playSuccess();
+          clearTimeout(box._ovTimer);
+          box._ovTimer = setTimeout(() => setOv(box, "stamp", d), 3000);
+        } else if (nowIn) {
+          setOv(box, "stamp", d);
+        } else {
+          setOv(box, "none");
+        }
+        prevIn = nowIn;
+      }, err => console.warn("live listen error", err));
+      const stopOne = () => { try { unsub(); } catch {} };
+      liveUnsubs.push(unsub);
     } catch (e) {
       console.error(e);
       box.innerHTML = `<div class="muted">無法讀取審核狀態，請稍後重新整理。</div>`;
@@ -187,6 +259,7 @@ $("recordsArea").addEventListener("click", async e => {
 });
 
 async function loadAll(user) {
+  stopLive();
   const area = $("recordsArea");
   area.className = "muted"; area.textContent = "正在讀取你的資料……";
   try {
@@ -227,7 +300,7 @@ async function loadAll(user) {
       const r = records.find(x => x.id === box.dataset.passBox);
       box.dataset.token = r?.passToken || "";
     });
-    await hydratePassBoxes(records);
+    await hydratePassBoxes();
   } catch (e) {
     console.error(e);
     area.className = "status error";
@@ -244,6 +317,7 @@ onAuthStateChanged(auth, async user => {
     $("loginStatus").textContent = "已登入：" + (user.email || "Google 帳號");
     await loadAll(user);
   } else {
+    stopLive();
     $("loginButton").classList.remove("hidden");
     $("logoutButton").classList.add("hidden");
     $("recordsSection").classList.add("hidden");
