@@ -233,7 +233,14 @@ function renderForm() {
   if (ev.platinumEnabled) {
     $("platinumField").classList.remove("hidden");
     $("platinum").innerHTML = `<option value="">請選擇你的 Platinum</option>` +
-      Object.keys(PLATINUM_UIDS).map(n => `<option>${esc(n)}</option>`).join("");
+      (() => {
+        const all = Object.keys(PLATINUM_UIDS);
+        const picked = Array.isArray(ev.platinumNames) ? ev.platinumNames.filter(n => all.includes(n)) : [];
+        const list = picked.length ? picked : all;
+        // 修改模式：原本的 Platinum 即使不在名單內也要顯示
+        if (original?.platinum && !list.includes(original.platinum)) list.push(original.platinum);
+        return list;
+      })().map(n => `<option>${esc(n)}</option>`).join("");
     if (original) $("platinum").value = original.platinum || "";
     if (isEdit) { $("platinum").disabled = true; $("platinumHelp").classList.remove("hidden"); }
   }

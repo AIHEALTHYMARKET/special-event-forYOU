@@ -93,6 +93,11 @@
         <div class="field"><label>繳費資料圖片連結（選填）</label><input id="e_payImg"></div>
         <label class="check"><input type="checkbox" id="e_receipt"> 需要上傳繳費收據（JPG）</label>
         <label class="check"><input type="checkbox" id="e_platinum"> 需要選擇 Platinum（啟用後 Platinum 後台會看到這個活動的資料）</label>
+        <div class="field hidden" id="platinumPickBox" style="margin-left:4px">
+          <label>這個活動開放哪些 Platinum？（只勾選有舉辦的人，沒勾的不會出現在報名頁與篩選）</label>
+          <div style="display:flex;gap:8px;margin:6px 0"><button type="button" class="btn btn-sm btn-secondary" id="ptAllBtn">全選</button><button type="button" class="btn btn-sm btn-secondary" id="ptNoneBtn">全不選</button></div>
+          <div id="platinumPickList"></div>
+        </div>
         <label class="check"><input type="checkbox" id="e_multi"> 允許一人同時購買多張票（買幾張就產生幾個報到 QR code）</label>
         <div class="field hidden" id="maxTicketBox" style="max-width:260px"><label>每人最多可購買幾張（2～50）</label><input id="e_maxTickets" type="number" min="2" max="50" value="5"></div>
         <div class="field"><label>報名成功訊息（選填）</label><textarea id="e_success" rows="2"></textarea></div>
@@ -193,6 +198,18 @@ import {
 } from "./js/shared.js";
 
 const $ = id => document.getElementById(id);
+// 這個活動開放的 Platinum 名單（沒設定 = 全部，相容舊活動）
+function eventPlatinums(ev) {
+  const all = Object.keys(PLATINUM_UIDS);
+  const picked = Array.isArray(ev?.platinumNames) ? ev.platinumNames.filter(n => all.includes(n)) : [];
+  return picked.length ? picked : all;
+}
+function renderPlatinumPick(ev) {
+  const chosen = new Set(eventPlatinums(ev));
+  $("platinumPickList").innerHTML = Object.keys(PLATINUM_UIDS).map(n =>
+    `<label class="check"><input type="checkbox" class="ptPick" value="${esc(n)}" ${chosen.has(n) ? "checked" : ""}> ${esc(n)}</label>`
+  ).join("");
+}
 let events = [], regs = [], legacyShirts = [];
 let passes = {};             // token -> pass doc
 let staffList = [];
@@ -375,6 +392,8 @@ function openEditor(ev) {
   $("e_payImg").value = ev?.paymentImage || "";
   $("e_receipt").checked = !!ev?.receiptRequired;
   $("e_platinum").checked = !!ev?.platinumEnabled;
+  renderPlatinumPick(ev);
+  $("platinumPickBox").classList.toggle("hidden", !$("e_platinum").checked);
   $("e_multi").checked = !!ev?.multiTicket;
   $("e_maxTickets").value = ev?.maxTickets || 5;
   $("maxTicketBox").classList.toggle("hidden", !$("e_multi").checked);
@@ -386,6 +405,9 @@ function openEditor(ev) {
   window.scrollTo({ top: 0 });
 }
 $("cancelEditBtn").onclick = () => switchView("events");
+$("e_platinum").onchange = () => $("platinumPickBox").classList.toggle("hidden", !$("e_platinum").checked);
+$("ptAllBtn").onclick = () => document.querySelectorAll(".ptPick").forEach(c => c.checked = true);
+$("ptNoneBtn").onclick = () => document.querySelectorAll(".ptPick").forEach(c => c.checked = false);
 $("e_multi").onchange = () => $("maxTicketBox").classList.toggle("hidden", !$("e_multi").checked);
 
 function renderPresets() {
@@ -474,6 +496,14 @@ $("saveEventBtn").onclick = async () => {
     return m.length > 1 ? { label: m[0].trim(), value: m.slice(1).join("｜").trim() } : { label: "", value: l };
   });
 
+  let platinumNames = [];
+  if ($("e_platinum").checked) {
+    const picked = [...document.querySelectorAll(".ptPick:checked")].map(c => c.value);
+    if (!picked.length) { alert("已啟用 Platinum，請至少勾選一位 Platinum。"); return; }
+    // 全部勾選 = 存空陣列（代表全部，之後新增 Platinum 也會自動出現）
+    platinumNames = picked.length === Object.keys(PLATINUM_UIDS).length ? [] : picked;
+  }
+
   const data = {
     title,
     subtitle: $("e_subtitle").value.trim(),
@@ -487,6 +517,7 @@ $("saveEventBtn").onclick = async () => {
     paymentImage: $("e_payImg").value.trim(),
     receiptRequired: $("e_receipt").checked,
     platinumEnabled: $("e_platinum").checked,
+    platinumNames,
     multiTicket: $("e_multi").checked,
     maxTickets: $("e_multi").checked ? Math.min(50, Math.max(2, parseInt($("e_maxTickets").value, 10) || 5)) : 1,
     successMessage: $("e_success").value.trim(),
@@ -667,7 +698,7 @@ function renderRegs() {
   if (showPt) {
     const cur = $("platinumFilter").value;
     $("platinumFilter").innerHTML = `<option value="">全部 Platinum</option>` +
-      Object.keys(PLATINUM_UIDS).map(n => `<option ${n === cur ? "selected" : ""}>${esc(n)}</option>`).join("");
+      eventPlatinums(ev).map(n => `<option ${n === cur ? "selected" : ""}>${esc(n)}</option>`).join("");
   }
 
   const list = currentRegs();
@@ -691,7 +722,7 @@ function renderRegs() {
       <td>${statusCell(r)}</td>
       <td class="readonly">${esc(r.email || "")}</td>
       ${fields.map(f => `<td>${controlHtml(f, r[f.key], "cell")}</td>`).join("")}
-      ${showPt ? `<td><select name="__platinum"><option value="">未選</option>${Object.keys(PLATINUM_UIDS).map(n => `<option ${r.platinum === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></td>` : ""}
+      ${showPt ? `<td><select name="__platinum"><option value="">未選</option>${[...new Set([...eventPlatinums(ev), ...(r.platinum ? [r.platinum] : [])])].map(n => `<option ${r.platinum === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></td>` : ""}
       ${multi ? `<td><input name="__tickets" type="number" min="1" max="50" value="${ticketCountOf(r)}" style="width:64px;padding:6px"></td>` : ""}
       ${ev.receiptRequired ? `<td>${r.receiptDriveUrl ? `<a href="${esc(r.receiptDriveUrl)}" target="_blank" rel="noopener">查看</a>` : "—"}</td>` : ""}
       <td class="readonly">${esc(tsText(r.createdAt))}</td>
