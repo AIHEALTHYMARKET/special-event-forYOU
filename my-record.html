@@ -33,6 +33,17 @@
   .ov-stamp .ic{font-size:42px}
   .ov-stamp .tt{font-size:20px}
   @keyframes pop{from{transform:scale(.9);opacity:.3}to{transform:scale(1);opacity:1}}
+
+  /* 即將到來／已過 小分頁 */
+  .rec-tabs{display:flex;gap:8px;margin:14px 0 12px;flex-wrap:wrap}
+  .rec-tab{flex:1;min-width:140px;padding:11px 14px;border-radius:12px;border:2px solid #d9e6d2;background:#fff;color:#4d8059;font-weight:800;font-size:15px;cursor:pointer}
+  .rec-tab.active{background:#4d8059;border-color:#4d8059;color:#fff}
+  details.past-rec{border:2px solid #e4e4e4;border-radius:14px;margin-bottom:12px;background:#fafafa}
+  details.past-rec>summary{cursor:pointer;padding:13px 16px;font-weight:800;list-style:none;display:flex;justify-content:space-between;gap:10px;align-items:center}
+  details.past-rec>summary::-webkit-details-marker{display:none}
+  details.past-rec>summary::after{content:"▼ 展開";font-size:12px;font-weight:700;color:#888;white-space:nowrap}
+  details.past-rec[open]>summary::after{content:"▲ 摺疊"}
+  details.past-rec>.past-body{padding:0 12px 12px}
 </style>
 </head>
 <body>
@@ -286,6 +297,34 @@ $("recordsArea").addEventListener("click", async e => {
   }
 });
 
+/* ---- 判斷活動是否已過（依活動資訊列表裡的日期，例如「活動日期｜2026.11.28」） ---- */
+const DATE_RE = /(\d{4})\s*[.\-\/年]\s*(\d{1,2})\s*[.\-\/月]\s*(\d{1,2})/;
+function eventDateOf(ev) {
+  if (!ev) return null;
+  const items = ev.infoItems || [];
+  const pref = items.find(i => /日期|date/i.test(i.label || ""));
+  for (const src of [ev.eventDate, pref?.value, ...items.map(i => i.value)]) {
+    const m = String(src || "").match(DATE_RE);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3], 23, 59, 59);
+  }
+  return null;
+}
+function isPastEvent(ev) {
+  if (!ev) return true;                 // 舊資料（找不到活動）歸入已過
+  const d = eventDateOf(ev);
+  return d ? d < new Date() : false;    // 沒有日期的活動視為即將到來
+}
+function dateText(d) {
+  return d ? `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, "0")}.${String(d.getDate()).padStart(2, "0")}` : "";
+}
+
+$("recordsArea").addEventListener("click", e => {
+  const t = e.target.closest("[data-rtab]");
+  if (!t) return;
+  document.querySelectorAll("[data-rtab]").forEach(b => b.classList.toggle("active", b === t));
+  document.querySelectorAll("[data-rpanel]").forEach(p => p.classList.toggle("hidden", p.dataset.rpanel !== t.dataset.rtab));
+});
+
 async function loadAll(user) {
   stopLive();
   const area = $("recordsArea");
@@ -318,10 +357,29 @@ async function loadAll(user) {
     $("summary").innerHTML = "你一共報名了 <b>" + [...groups.keys()].filter(k => k !== "__other").length +
       "</b> 個活動，共 <b>" + records.length + "</b> 筆資料。";
 
-    area.innerHTML = [...groups.entries()].map(([k, list]) => {
+    const upcoming = [], past = [];
+    [...groups.entries()].forEach(([k, list]) => {
       const ev = evMap[k];
-      return list.map(r => renderRecord(r, ev)).join("");
-    }).join("");
+      if (isPastEvent(ev)) {
+        const title = ev ? ev.title : "未分類活動（舊資料）";
+        const dt = dateText(eventDateOf(ev));
+        list.forEach(r => past.push(
+          `<details class="past-rec"><summary><span>🎉 ${esc(title)}${dt ? "｜" + esc(dt) : ""}</span></summary>` +
+          `<div class="past-body">${renderRecord(r, ev)}</div></details>`));
+      } else {
+        list.forEach(r => upcoming.push(renderRecord(r, ev)));
+      }
+    });
+    area.innerHTML =
+      `<div class="rec-tabs">
+        <button type="button" class="rec-tab active" data-rtab="up">📅 即將到來（${upcoming.length}）</button>
+        <button type="button" class="rec-tab" data-rtab="past">🗂 已過的活動（${past.length}）</button>
+      </div>
+      <div data-rpanel="up">${upcoming.join("") || `<div class="closed-box">目前沒有即將到來的活動報名。</div>`}</div>
+      <div data-rpanel="past" class="hidden">
+        ${past.length ? `<div class="muted" style="margin-bottom:10px">已過的活動資料預設摺疊，點一下標題即可展開。</div>` : ""}
+        ${past.join("") || `<div class="closed-box">沒有已過的活動資料。</div>`}
+      </div>`;
 
     await hydratePassBoxes();
   } catch (e) {
