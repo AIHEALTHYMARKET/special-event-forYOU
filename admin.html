@@ -47,6 +47,7 @@
       <button class="tab active" id="tabEvents">📅 活動管理</button>
       <button class="tab" id="tabRegs">📋 報名資料</button>
       <button class="tab" id="tabStaff">👥 報到工作人員</button>
+      <button class="tab" id="tabPt">💎 Platinum 帳號</button>
     </div>
 
     <!-- ================= 活動列表 ================= -->
@@ -168,6 +169,17 @@
       </div>
     </div>
 
+    <!-- ================= Platinum 帳號 ================= -->
+    <div id="ptView" class="hidden">
+      <div class="section-card">
+        <div class="section-title">
+          <div><h2>💎 Platinum 登入 Email</h2><span class="muted">每位 Platinum 最多 3 個 Email（請填對方的 Google 帳號 Email）。對方用該帳號登入後，報名首頁會出現「Platinum 後台」連結，並只能看到自己團隊的資料。</span></div>
+        </div>
+        <div id="ptList"></div>
+        <div class="footer-note">原本的 Platinum 登入帳號（Email＋密碼）不受影響。清空欄位並儲存，就會移除該 Email 的 Platinum 權限。同一個 Email 只能屬於一位 Platinum。</div>
+      </div>
+    </div>
+
     <!-- ================= 報到工作人員 ================= -->
     <div id="staffView" class="hidden">
       <div class="section-card">
@@ -223,6 +235,7 @@ function renderPlatinumPick(ev) {
 let events = [], regs = [], legacyShirts = [];
 let passes = {};             // token -> pass doc
 let staffList = [];
+let ptEmails = {};   // { email(小寫): Platinum 名稱 }
 let editing = null;          // { id|null, fields:[] }
 let regEventId = "";
 let adminUser = null;
@@ -283,6 +296,14 @@ async function loadAll() {
       staffList = [];
     }
 
+    try {
+      const pe = await getDocs(collection(db, "platinumEmails"));
+      ptEmails = Object.fromEntries(pe.docs.map(d => [d.id, d.data().name || ""]));
+    } catch (e) {
+      console.warn("platinumEmails 讀取失敗（請確認 Firestore Rules 已更新）", e);
+      ptEmails = {};
+    }
+
     renderLegacyBox();
     renderEventList();
     renderRegEventSelect();
@@ -299,6 +320,8 @@ function switchView(v) {
   $("tabEvents").classList.toggle("active", v === "events" || v === "editor");
   $("tabRegs").classList.toggle("active", v === "regs");
   $("tabStaff").classList.toggle("active", v === "staff");
+  $("tabPt").classList.toggle("active", v === "pt");
+  $("ptView").classList.toggle("hidden", v !== "pt");
   $("eventsView").classList.toggle("hidden", v !== "events");
   $("editorView").classList.toggle("hidden", v !== "editor");
   $("regsView").classList.toggle("hidden", v !== "regs");
@@ -307,6 +330,7 @@ function switchView(v) {
 $("tabEvents").onclick = () => switchView("events");
 $("tabRegs").onclick = () => { renderRegs(); switchView("regs"); };
 $("tabStaff").onclick = () => { renderStaff(); switchView("staff"); };
+$("tabPt").onclick = () => { renderPt(); switchView("pt"); };
 
 /* =====================================================
    活動列表
@@ -895,6 +919,50 @@ $("exportBtn").onclick = () => {
   a.click();
   URL.revokeObjectURL(a.href);
 };
+
+/* =====================================================
+   Platinum 登入 Email（每位最多 3 個）
+===================================================== */
+function renderPt() {
+  $("ptList").innerHTML = Object.keys(PLATINUM_UIDS).map(name => {
+    const mine = Object.entries(ptEmails).filter(([, n]) => n === name).map(([e]) => e).sort();
+    const inputs = [0, 1, 2].map(i =>
+      `<input class="pt-in" type="email" placeholder="Email ${i + 1}" value="${esc(mine[i] || "")}" style="flex:1;min-width:200px">`).join("");
+    return `<div class="staff-row" data-pt="${esc(name)}" style="flex-wrap:wrap;gap:8px;align-items:center">
+      <div style="min-width:110px"><b>💎 ${esc(name)}</b></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;flex:1">${inputs}</div>
+      <button class="btn btn-sm btn-primary" data-ptsave="1">💾 儲存</button>
+    </div>`;
+  }).join("");
+}
+
+$("ptList").addEventListener("click", async e => {
+  const b = e.target.closest("[data-ptsave]");
+  if (!b) return;
+  const row = b.closest("[data-pt]");
+  const name = row.dataset.pt;
+  const wanted = [...new Set([...row.querySelectorAll(".pt-in")].map(i => i.value.trim().toLowerCase()).filter(Boolean))];
+  const bad = wanted.find(x => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+  if (bad) return alert(`Email 格式不正確：${bad}`);
+  if (wanted.length > 3) return alert("同一位 Platinum 最多 3 個 Email。");
+  const taken = wanted.find(x => ptEmails[x] && ptEmails[x] !== name);
+  if (taken) return alert(`${taken} 已經登記給 ${ptEmails[taken]}，同一個 Email 只能屬於一位 Platinum。`);
+  const current = Object.entries(ptEmails).filter(([, n]) => n === name).map(([x]) => x);
+  b.disabled = true;
+  try {
+    for (const x of current.filter(x => !wanted.includes(x))) { await deleteDoc(doc(db, "platinumEmails", x)); delete ptEmails[x]; }
+    for (const x of wanted.filter(x => !current.includes(x))) {
+      await setDoc(doc(db, "platinumEmails", x), { name, email: x, addedAt: serverTimestamp(), addedBy: adminUser?.email || "" });
+      ptEmails[x] = name;
+    }
+    renderPt();
+    showMessage(`已儲存 ${name} 的登入 Email（${wanted.length} 個）。`, "success");
+  } catch (err) {
+    console.error(err);
+    showMessage("儲存失敗：" + errText(err) + "（請確認 Firestore Rules 已加入 platinumEmails）", "error");
+    b.disabled = false;
+  }
+});
 
 /* =====================================================
    報到工作人員

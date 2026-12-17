@@ -23,6 +23,7 @@
     <h2>🔎 查詢／修改我的資料</h2>
     <p class="muted">已報名的朋友，可以登入 Google 查看自己報名了哪些活動，並修改允許修改的內容。</p>
     <a class="btn btn-primary" data-myrec href="my-record.html">🔎 查詢／修改我的資料</a>
+    <a class="btn btn-secondary" id="platinumLink" style="display:none;margin-top:10px" href="platinum.html">💎 Platinum 後台</a>
   </section>
 
   <footer class="footer">🏓 <span data-org>BS</span> 活動報名中心<br><br><a href="privacy.html">🔒 隱私權政策</a></footer>
@@ -31,8 +32,24 @@
 <div class="lightbox" id="lightbox"><button id="lbClose" aria-label="關閉">×</button><img id="lbImg" alt=""></div>
 
 <script type="module">
-import { db } from "./js/firebase-config.js";
-import { loadEvents, esc, videoHtml } from "./js/shared.js";
+import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
+import { doc, getDoc } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
+import { auth, db } from "./js/firebase-config.js";
+import { loadEvents, esc, videoHtml, PLATINUM_UIDS } from "./js/shared.js";
+
+// 只有 Platinum 帳號登入時，才會顯示「Platinum 後台」連結
+const ptLink = document.getElementById("platinumLink");
+onAuthStateChanged(auth, async u => {
+  ptLink.style.display = "none";
+  if (!u) return;
+  try {
+    if (Object.values(PLATINUM_UIDS).includes(u.uid)) { ptLink.style.display = ""; return; }
+    if (u.email && u.emailVerified) {
+      const s = await getDoc(doc(db, "platinumEmails", u.email.toLowerCase()));
+      if (s.exists()) ptLink.style.display = "";
+    }
+  } catch (e) { console.warn("Platinum 判斷失敗", e); }
+});
 
 // ===== 主辦單位 =====
 const ORG_HOME = { BS: "index.html", Unfinished: "unfinished.html" };

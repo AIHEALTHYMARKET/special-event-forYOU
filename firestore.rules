@@ -30,6 +30,15 @@ service cloud.firestore {
       ];
     }
 
+    /* 用 Email 登記的 Platinum：platinumEmails/{小寫email} 內的 name 就是他所屬的 Platinum
+       （需 Google 等已驗證的 Email；原本以 uid 登記的 Platinum 帳號不受影響） */
+    function isPlatinumOf(name) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/platinumEmails/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/platinumEmails/$(request.auth.token.email.lower())).data.name == name;
+    }
+
     /* 非管理員不可碰的審核欄位（更新時） */
     function approvalUntouched() {
       return !request.resource.data.diff(resource.data).affectedKeys()
@@ -97,6 +106,17 @@ service cloud.firestore {
     ========================================= */
     match /settings/{docId} {
       allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    /* =========================================
+       PLATINUM EMAILS（Platinum 的登入 Email 名單）
+       文件 ID = 小寫 Email，內容 { name: Platinum 名稱 }
+       管理員可讀寫；本人只能讀自己那一筆
+    ========================================= */
+    match /platinumEmails/{email} {
+      allow read: if isAdmin()
+        || (request.auth != null && request.auth.token.email.lower() == email);
       allow write: if isAdmin();
     }
 
@@ -181,6 +201,7 @@ service cloud.firestore {
         && (
           isAdmin()
           || resource.data.platinumUid == request.auth.uid
+          || isPlatinumOf(resource.data.get('platinum', ''))
           || resource.data.email == request.auth.token.email
         );
 
@@ -198,6 +219,17 @@ service cloud.firestore {
             resource.data.platinumUid == request.auth.uid
             && approvalUntouched()
             && ticketUnchanged()
+            && request.resource.data.platinumUid == resource.data.platinumUid
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.email == resource.data.email
+            && request.resource.data.eventId == resource.data.eventId
+          )
+          ||
+          (
+            isPlatinumOf(resource.data.get('platinum', ''))
+            && approvalUntouched()
+            && ticketUnchanged()
+            && request.resource.data.get('platinum', '') == resource.data.get('platinum', '')
             && request.resource.data.platinumUid == resource.data.platinumUid
             && request.resource.data.uid == resource.data.uid
             && request.resource.data.email == resource.data.email

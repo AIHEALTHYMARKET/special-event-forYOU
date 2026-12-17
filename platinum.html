@@ -24,6 +24,7 @@
         <button class="btn btn-primary" style="width:100%" id="loginBtn" type="submit">🔐 登入 Platinum 系統</button>
       </form>
       <button class="btn btn-secondary" style="margin-top:12px" id="forgotBtn" type="button">忘記密碼？</button>
+      <button class="btn btn-secondary" style="margin-top:12px" id="googleBtn" type="button">使用 Google 登入</button>
     </div>
   </section>
 
@@ -63,10 +64,11 @@
 
 <script type="module">
 import {
-  signInWithEmailAndPassword, sendPasswordResetEmail, onAuthStateChanged, signOut
+  signInWithEmailAndPassword, sendPasswordResetEmail, onAuthStateChanged, signOut,
+  GoogleAuthProvider, signInWithPopup
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import {
-  collection, query, where, getDocs, updateDoc, doc
+  collection, query, where, getDocs, updateDoc, doc, getDoc
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { auth, db } from "./js/firebase-config.js";
 import {
@@ -74,7 +76,7 @@ import {
 } from "./js/shared.js";
 
 const $ = id => document.getElementById(id);
-let user = null, events = [], regs = [], eventId = "";
+let user = null, ptName = "", viaEmail = false, events = [], regs = [], eventId = "";
 
 function showMessage(text, type = "success") {
   $("messageBox").innerHTML = `<div class="notice notice-${type}">${esc(text)}</div>`;
@@ -112,6 +114,14 @@ $("forgotBtn").onclick = async () => {
   catch (err) { loginMsg(authError(err)); }
 };
 
+$("googleBtn").onclick = async () => {
+  try {
+    const p = new GoogleAuthProvider();
+    p.setCustomParameters({ prompt: "select_account" });
+    await signInWithPopup(auth, p);
+  } catch (err) { loginMsg(authError(err)); }
+};
+
 $("logoutBtn").onclick = async () => { await signOut(auth); regs = []; };
 
 onAuthStateChanged(auth, async u => {
@@ -121,13 +131,22 @@ onAuthStateChanged(auth, async u => {
     $("app").classList.add("hidden");
     return;
   }
-  const name = Object.entries(PLATINUM_UIDS).find(([, uid]) => uid === u.uid)?.[0];
+  // 1) 原本以 uid 登記的 Platinum 帳號；2) 管理員在後台登記的 Email（需已驗證，例如 Google 登入）
+  let name = Object.entries(PLATINUM_UIDS).find(([, uid]) => uid === u.uid)?.[0];
+  viaEmail = false;
+  if (!name && u.email && u.emailVerified) {
+    try {
+      const s = await getDoc(doc(db, "platinumEmails", u.email.toLowerCase()));
+      if (s.exists()) { name = s.data().name; viaEmail = true; }
+    } catch (e) { console.warn(e); }
+  }
   if (!name) {
     await signOut(auth);
     loginMsg("這個帳號不是系統登記的 Platinum 帳號。");
     return;
   }
   user = u;
+  ptName = name;
   $("ptName").textContent = name;
   $("ptEmail").textContent = u.email || "";
   $("loginSection").classList.add("hidden");
@@ -139,7 +158,8 @@ async function loadData() {
   try {
     const [evs, snap] = await Promise.all([
       loadEvents(db),
-      getDocs(query(collection(db, "registrations"), where("platinumUid", "==", user.uid)))
+      getDocs(query(collection(db, "registrations"),
+        viaEmail ? where("platinum", "==", ptName) : where("platinumUid", "==", user.uid)))
     ]);
     events = evs;
     regs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -156,7 +176,7 @@ async function loadData() {
 
 // 主辦單位（沒設定的舊活動視為 BS）
 const evOrg = e => (e && (e.organizer === "Unfinished" || e.organizer === "BS")) ? e.organizer : "BS";
-const myName = () => Object.entries(PLATINUM_UIDS).find(([, uid]) => uid === user?.uid)?.[0];
+const myName = () => ptName;
 // 活動有指定 Platinum 名單時，只有名單內的人看得到；沒指定名單的舊活動才是全部 Platinum 都看得到
 function eligible(e) {
   const names = Array.isArray(e.platinumNames) ? e.platinumNames : [];
