@@ -43,13 +43,23 @@
 
 <script type="module">
 import { db } from "./js/firebase-config.js";
-import { initOrg } from "./js/site.js";
-initOrg(db);
-import { doc, onSnapshot } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
+import { doc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { esc, tsText } from "./js/shared.js";
 import { unlockAudio, audioReady, playSuccess, isSoundOn, setSoundOn } from "./js/checkin-fx.js";
 
 const box = document.getElementById("box");
+
+// ===== 主辦單位 =====
+const ORG_HOME = { BS: "index.html", Unfinished: "unfinished.html" };
+const evOrg = e => (e && ORG_HOME[e.organizer]) ? e.organizer : "BS";   // 沒設定主辦的舊活動視為 BS
+function applyOrg(o) {
+  document.querySelectorAll("[data-org]").forEach(el => { el.textContent = o; });
+  document.querySelectorAll("[data-org-upper]").forEach(el => { el.textContent = o.toUpperCase(); });
+  const t = document.querySelector("title[data-org-tpl]");
+  if (t) document.title = t.getAttribute("data-org-tpl").replace("{org}", o);
+  document.querySelectorAll("[data-home]").forEach(a => { a.href = ORG_HOME[o]; });
+  document.querySelectorAll("[data-myrec]").forEach(a => { a.href = "my-record.html?org=" + encodeURIComponent(o); });
+}
 
 /* ---- QR 元件：依序嘗試多個來源 ---- */
 function loadScript(src) {
@@ -123,6 +133,8 @@ if (!/^[a-f0-9]{32}$/.test(token)) {
 
     if (!drawn) {
       drawn = true;
+      // 依活動的主辦單位顯示頁尾名稱
+      if (p.eventId) getDoc(doc(db, "events", p.eventId)).then(es => { if (es.exists()) applyOrg(evOrg(es.data())); }).catch(() => {});
       box.innerHTML = `
         <div class="badge">🎫 活動報到</div>
         <h2 style="margin-top:8px">${esc(p.eventTitle || "")}</h2>

@@ -73,15 +73,13 @@
     <div id="recordsArea" class="muted" style="text-align:center;padding:20px">正在讀取資料……</div>
   </section>
 
-  <a href="index.html" class="btn btn-secondary">← 返回活動頁</a>
+  <a href="index.html" data-home class="btn btn-secondary">← 返回活動頁</a>
 
   <footer class="footer">🏓 <span data-org>BS</span> 活動報名中心<br><br><a href="privacy.html">🔒 隱私權政策</a></footer>
 </main>
 
 <script type="module">
 import { auth, db } from "./js/firebase-config.js";
-import { initOrg } from "./js/site.js";
-initOrg(db);
 import {
   GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
@@ -92,6 +90,21 @@ import { esc, tsText, loadEvents, PRESET_FIELDS } from "./js/shared.js";
 import { unlockAudio, playSuccess } from "./js/checkin-fx.js";
 
 const $ = id => document.getElementById(id);
+
+// ===== 主辦單位 =====
+const ORG_HOME = { BS: "index.html", Unfinished: "unfinished.html" };
+const evOrg = e => (e && ORG_HOME[e.organizer]) ? e.organizer : "BS";   // 沒設定主辦的舊活動視為 BS
+function applyOrg(o) {
+  document.querySelectorAll("[data-org]").forEach(el => { el.textContent = o; });
+  document.querySelectorAll("[data-org-upper]").forEach(el => { el.textContent = o.toUpperCase(); });
+  const t = document.querySelector("title[data-org-tpl]");
+  if (t) document.title = t.getAttribute("data-org-tpl").replace("{org}", o);
+  document.querySelectorAll("[data-home]").forEach(a => { a.href = ORG_HOME[o]; });
+  document.querySelectorAll("[data-myrec]").forEach(a => { a.href = "my-record.html?org=" + encodeURIComponent(o); });
+}
+// 這個頁面只顯示指定主辦單位（?org=）的活動紀錄，沒指定就是 BS
+const ORG = ORG_HOME[new URLSearchParams(location.search).get("org")] ? new URLSearchParams(location.search).get("org") : "BS";
+applyOrg(ORG);
 let liveUnsubs = [];     // 即時監聽，重新載入或登出時要關掉
 
 function stopLive() { liveUnsubs.forEach(f => { try { f(); } catch {} }); liveUnsubs = []; }
@@ -370,6 +383,8 @@ async function loadAll(user) {
     const evMap = Object.fromEntries(events.map(e => [e.id, e]));
     const records = snap.docs.map(d => ({ id: d.id, ...d.data() }))
       .filter(r => r.uid === user.uid)
+      // 只留下這個主辦的活動（找不到活動的舊資料只在 BS 顯示）
+      .filter(r => (r.eventId && evMap[r.eventId]) ? evOrg(evMap[r.eventId]) === ORG : ORG === "BS")
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
 
     area.className = ""; area.style.padding = "0"; area.style.textAlign = "left";

@@ -32,7 +32,7 @@
 
   <div class="card hidden" id="closedCard">
     <div class="closed-box">🔒 此活動目前未開放報名。<br>如有疑問請聯絡主辦單位。</div>
-    <a class="btn btn-secondary" href="index.html">← 返回活動頁</a>
+    <a class="btn btn-secondary" data-home href="index.html">← 返回活動頁</a>
   </div>
 
   <!-- 表單 -->
@@ -83,17 +83,15 @@
     <h2 id="successTitle">報名成功！</h2>
     <p class="muted pre" id="successText"></p>
     <button class="btn-primary" id="continueBtn">➕ 繼續幫其他人報名</button>
-    <a class="btn btn-secondary" href="my-record.html">🔎 查看我的資料</a>
-    <a class="btn btn-secondary" href="index.html">🏠 返回活動頁</a>
+    <a class="btn btn-secondary" data-myrec href="my-record.html">🔎 查看我的資料</a>
+    <a class="btn btn-secondary" data-home href="index.html">🏠 返回活動頁</a>
   </div>
 
-  <div style="margin-top:24px"><a class="btn btn-secondary" href="index.html">← 返回活動頁</a></div>
+  <div style="margin-top:24px"><a class="btn btn-secondary" data-home href="index.html">← 返回活動頁</a></div>
 </div>
 
 <script type="module">
 import { auth, db } from "./js/firebase-config.js";
-import { initOrg } from "./js/site.js";
-initOrg(db);
 import {
   GoogleAuthProvider, signInWithPopup, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
@@ -109,7 +107,19 @@ const params = new URLSearchParams(location.search);
 const editId = params.get("edit");
 const isEdit = Boolean(editId);
 let eventId = params.get("event") || "";
-let events = [], ev = null, original = null;
+let events = [], ev = null, original = null, curOrg = "BS";
+
+// ===== 主辦單位 =====
+const ORG_HOME = { BS: "index.html", Unfinished: "unfinished.html" };
+const evOrg = e => (e && ORG_HOME[e.organizer]) ? e.organizer : "BS";   // 沒設定主辦的舊活動視為 BS
+function applyOrg(o) {
+  document.querySelectorAll("[data-org]").forEach(el => { el.textContent = o; });
+  document.querySelectorAll("[data-org-upper]").forEach(el => { el.textContent = o.toUpperCase(); });
+  const t = document.querySelector("title[data-org-tpl]");
+  if (t) document.title = t.getAttribute("data-org-tpl").replace("{org}", o);
+  document.querySelectorAll("[data-home]").forEach(a => { a.href = ORG_HOME[o]; });
+  document.querySelectorAll("[data-myrec]").forEach(a => { a.href = "my-record.html?org=" + encodeURIComponent(o); });
+}
 
 function show(...ids) {
   ["tabs","pickCard","closedCard","formCard","successCard"].forEach(i => $(i).classList.add("hidden"));
@@ -153,7 +163,7 @@ onAuthStateChanged(auth, async user => {
 function renderTabs() {
   // 修改模式不顯示分頁，避免換到別的活動
   if (isEdit) { $("tabs").classList.add("hidden"); return; }
-  const list = events.filter(e => e.status === "open");
+  const list = events.filter(e => e.status === "open" && evOrg(e) === curOrg);   // 只顯示同一主辦的活動
   $("tabs").innerHTML = list.map(e =>
     `<a class="tab ${e.id === eventId ? "active" : ""}" href="register.html?event=${encodeURIComponent(e.id)}">${esc(e.title)}</a>`
   ).join("");
@@ -172,6 +182,9 @@ async function init(user) {
   }
 
   ev = events.find(e => e.id === eventId) || null;
+  const orgParam = params.get("org");
+  curOrg = ev ? evOrg(ev) : (ORG_HOME[orgParam] ? orgParam : "BS");
+  applyOrg(curOrg);
 
   if (!ev) {
     if (isEdit) throw new Error("這筆資料尚未歸入任何活動，請聯絡管理員。");
@@ -345,7 +358,7 @@ $("regForm").addEventListener("submit", async e => {
     if (isEdit) {
       await updateDoc(doc(db, "registrations", editId), data);
       alert("你的資料已成功更新！");
-      location.href = "my-record.html";
+      location.href = "my-record.html?org=" + encodeURIComponent(curOrg);
       return;
     }
 

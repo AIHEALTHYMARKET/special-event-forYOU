@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title data-org-tpl="報到掃描｜{org} 活動報名中心">報到掃描｜BS 活動報名中心</title>
+<title>報到掃描｜活動報名中心</title>
 <link rel="stylesheet" href="css/common.css">
 <style>
   .scanwrap{position:relative;width:100%;max-width:420px;min-height:300px;margin:0 auto;border-radius:16px;overflow:hidden;background:#101816}
@@ -87,8 +87,6 @@
 
 <script type="module">
 import { auth, db } from "./js/firebase-config.js";
-import { initOrg } from "./js/site.js";
-initOrg(db);
 import {
   GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";

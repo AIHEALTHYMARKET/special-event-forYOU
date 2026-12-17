@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title data-org-tpl="{org} 活動報名｜管理員後台">BS 活動報名｜管理員後台</title>
+<title>活動報名｜管理員後台</title>
 <link rel="stylesheet" href="css/manage.css">
 <style>
   .ap{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700;white-space:nowrap}
@@ -19,7 +19,7 @@
   <div class="topbar">
     <div class="brand">
       <div class="brand-icon">🏓</div>
-      <div><h1><span data-org>BS</span> 活動報名後台</h1><div class="subtitle">活動設定・報名資料管理</div></div>
+      <div><h1>活動報名後台</h1><div class="subtitle">活動設定・報名資料管理</div></div>
     </div>
     <div class="top-actions">
       <a class="btn btn-orange hidden" id="scanLink" href="scan.html">📷 報到掃描</a>
@@ -53,21 +53,11 @@
     <div id="eventsView">
       <div class="section-card">
         <div class="section-title">
-          <div><h2>🏷 主辦名稱</h2><span class="muted">全站（報名頁、查詢頁、報到頁、掃描頁、後台）的標題與頁尾都會同步成這個名稱</span></div>
-        </div>
-        <div class="filters">
-          <div class="field"><label>選擇主辦單位</label>
-            <select id="orgSelect"><option value="BS">BS</option><option value="Unfinished">Unfinished</option><option value="__custom">自訂名稱…</option></select>
-          </div>
-          <div class="field hidden" id="orgCustomBox"><label>自訂名稱（最多 30 字）</label><input id="orgCustom" maxlength="30" placeholder="例如：My Club"></div>
-          <div class="field" style="align-self:flex-end"><button class="btn btn-primary" id="orgSaveBtn">💾 儲存主辦名稱</button></div>
-        </div>
-        <div class="muted" id="orgPreview" style="margin-top:6px"></div>
-      </div>
-      <div class="section-card">
-        <div class="section-title">
           <div><h2>所有活動</h2><span class="muted">可同時開放多個活動；報名者會在不同分頁看到各自的活動</span></div>
           <button class="btn btn-orange" id="newEventBtn">➕ 新增活動</button>
+        </div>
+        <div class="field" style="max-width:260px;margin-bottom:14px"><label>🏷 篩選主辦單位</label>
+          <select id="orgFilter"><option value="">全部主辦</option><option value="BS">BS</option><option value="Unfinished">Unfinished</option></select>
         </div>
         <div id="eventList"></div>
       </div>
@@ -86,6 +76,9 @@
 
         <h3>① 基本文案</h3>
         <div class="field"><label>活動名稱 *</label><input id="e_title" placeholder="例如：BS pickleball友誼賽"></div>
+        <div class="field"><label>主辦單位 *（決定這個活動顯示在哪一個報名網頁）</label>
+          <select id="e_org"><option value="BS">BS（顯示在 index.html）</option><option value="Unfinished">Unfinished（顯示在 unfinished.html）</option></select>
+        </div>
         <div class="field"><label>副標題</label><input id="e_subtitle" placeholder="例如：一起打球・一起玩・一起嗨！"></div>
         <div class="field"><label>活動介紹文案</label><textarea id="e_intro" rows="5"></textarea></div>
 
@@ -205,14 +198,16 @@ import {
   collection, getDocs, addDoc, setDoc, updateDoc, deleteDoc, doc, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { auth, db } from "./js/firebase-config.js";
-import { initOrg, loadOrg, saveOrg, ORG_PRESETS } from "./js/site.js";
-initOrg(db);
+
 import {
   ADMIN_EMAIL, PLATINUM_UIDS, RESERVED_KEYS, FIELD_TYPES, PRESET_FIELDS, LEGACY_EVENT,
   esc, tsText, newKey, loadEvents, controlHtml, readValues, statsHtml
 } from "./js/shared.js";
 
 const $ = id => document.getElementById(id);
+const ORGS = ["BS", "Unfinished"];
+const evOrg = e => ORGS.includes(e?.organizer) ? e.organizer : "BS";   // 沒設定主辦的舊活動視為 BS
+const ORG_PAGE = { BS: "index.html", Unfinished: "unfinished.html" };
 // 這個活動開放的 Platinum 名單（沒設定 = 全部，相容舊活動）
 function eventPlatinums(ev) {
   const all = Object.keys(PLATINUM_UIDS);
@@ -262,28 +257,9 @@ onAuthStateChanged(auth, async user => {
 });
 
 /* ---------- 載入 ---------- */
-function renderOrgBox(name) {
-  const preset = ORG_PRESETS.includes(name);
-  $("orgSelect").value = preset ? name : "__custom";
-  $("orgCustom").value = preset ? "" : name;
-  $("orgCustomBox").classList.toggle("hidden", preset);
-  $("orgPreview").textContent = "目前主辦名稱：" + name;
-}
-$("orgSelect").onchange = () => $("orgCustomBox").classList.toggle("hidden", $("orgSelect").value !== "__custom");
-$("orgSaveBtn").onclick = async () => {
-  const v = $("orgSelect").value === "__custom" ? $("orgCustom").value.trim() : $("orgSelect").value;
-  if (!v) return alert("請輸入自訂的主辦名稱。");
-  try {
-    const n = await saveOrg(db, v);
-    renderOrgBox(n);
-    showMessage(`主辦名稱已更新為「${n}」，所有頁面會同步更新。`, "success");
-  } catch (err) { console.error(err); showMessage("儲存失敗：" + errText(err), "error"); }
-};
-
 async function loadAll() {
   try {
     events = await loadEvents(db);
-    loadOrg(db).then(renderOrgBox);
     const rs = await getDocs(collection(db, "registrations"));
     regs = rs.docs.map(d => ({ id: d.id, ...d.data() }));
     regs.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
@@ -342,13 +318,20 @@ function renderEventList() {
     $("eventList").innerHTML = `<div class="empty">還沒有任何活動，點右上角「新增活動」開始建立。</div>`;
     return;
   }
-  $("eventList").innerHTML = events.map(ev => {
+  const fOrg = $("orgFilter").value;
+  const shown = events.filter(ev => !fOrg || evOrg(ev) === fOrg);
+  if (!shown.length) {
+    $("eventList").innerHTML = `<div class="empty">這個主辦單位目前沒有活動。</div>`;
+    return;
+  }
+  $("eventList").innerHTML = shown.map(ev => {
     const n = regs.filter(r => r.eventId === ev.id).length;
     return `<div class="event-card" data-id="${esc(ev.id)}">
       <div class="event-card-head">
         <div>
           <h3>${esc(ev.title || "（未命名）")}</h3>
           <span class="badge badge-${ev.status}">${STATUS_TEXT[ev.status] || ev.status}</span>
+          <span class="badge" style="background:#eef2ff;color:#3730a3">🏷 ${esc(evOrg(ev))}</span>
           <span class="muted"> ｜ 報名 ${n} 筆 ｜ ${(ev.fields || []).length} 個欄位</span>
         </div>
         <div class="event-card-actions">
@@ -359,7 +342,7 @@ function renderEventList() {
           <button class="btn btn-sm btn-danger" data-act="del">🗑 刪除</button>
         </div>
       </div>
-      <div class="muted">報名連結：register.html?event=${esc(ev.id)}</div>
+      <div class="muted">活動頁：${ORG_PAGE[evOrg(ev)]} ｜ 報名連結：register.html?event=${esc(ev.id)}</div>
     </div>`;
   }).join("");
 }
@@ -402,6 +385,7 @@ $("eventList").addEventListener("click", async e => {
 });
 
 $("newEventBtn").onclick = () => openEditor(null);
+$("orgFilter").onchange = renderEventList;
 
 /* =====================================================
    活動編輯器
@@ -415,6 +399,7 @@ function openEditor(ev) {
   };
   $("editorTitle").textContent = ev ? "編輯活動：" + ev.title : "新增活動";
   $("e_title").value = ev?.title || "";
+  $("e_org").value = ev ? evOrg(ev) : ($("orgFilter").value || "BS");
   $("e_subtitle").value = ev?.subtitle || "";
   $("e_intro").value = ev?.intro || "";
   $("e_hero").value = ev?.heroImage || "";
@@ -540,6 +525,7 @@ $("saveEventBtn").onclick = async () => {
 
   const data = {
     title,
+    organizer: $("e_org").value,
     subtitle: $("e_subtitle").value.trim(),
     intro: $("e_intro").value.trim(),
     heroImage: $("e_hero").value.trim(),
@@ -592,7 +578,7 @@ function getRegEvent() {
 function legacyRegs() { return regs.filter(r => !r.eventId); }
 
 function renderRegEventSelect() {
-  const opts = events.map(e => `<option value="${esc(e.id)}">${esc(e.title)}（${regs.filter(r => r.eventId === e.id).length}）</option>`);
+  const opts = events.map(e => `<option value="${esc(e.id)}">[${esc(evOrg(e))}] ${esc(e.title)}（${regs.filter(r => r.eventId === e.id).length}）</option>`);
   if (legacyRegs().length) opts.push(`<option value="${LEGACY_EVENT.id}">⚠️ 未分類舊資料（${legacyRegs().length}）</option>`);
   $("regEventSelect").innerHTML = opts.join("") || `<option value="">（尚無活動）</option>`;
   if (!events.some(e => e.id === regEventId) && regEventId !== LEGACY_EVENT.id) regEventId = events[0]?.id || "";
