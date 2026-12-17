@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>查詢／修改我的資料｜BS 活動報名中心</title>
+<title data-org-tpl="查詢／修改我的資料｜{org} 活動報名中心">查詢／修改我的資料｜BS 活動報名中心</title>
 <link rel="stylesheet" href="css/common.css">
 <style>
   .qr-box{margin-top:14px;padding:16px;border:2px dashed #b8dccc;border-radius:18px;background:#f9fefb;text-align:center}
@@ -75,11 +75,13 @@
 
   <a href="index.html" class="btn btn-secondary">← 返回活動頁</a>
 
-  <footer class="footer">🏓 BS 活動報名中心<br><br><a href="privacy.html">🔒 隱私權政策</a></footer>
+  <footer class="footer">🏓 <span data-org>BS</span> 活動報名中心<br><br><a href="privacy.html">🔒 隱私權政策</a></footer>
 </main>
 
 <script type="module">
 import { auth, db } from "./js/firebase-config.js";
+import { initOrg } from "./js/site.js";
+initOrg(db);
 import {
   GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";

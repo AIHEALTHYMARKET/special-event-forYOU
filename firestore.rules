@@ -91,6 +91,15 @@ service cloud.firestore {
        文件 ID = 小寫 Email
        管理員可讀寫；工作人員只能讀自己那一筆
     ========================================= */
+    /* =========================================
+       SETTINGS（全站設定，例如主辦名稱）
+       任何人可讀（所有頁面要顯示主辦名稱），只有管理員可改
+    ========================================= */
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
     match /staff/{email} {
       allow read: if isAdmin()
         || (request.auth != null && request.auth.token.email.lower() == email);

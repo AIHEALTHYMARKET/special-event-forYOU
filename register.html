@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>活動報名｜BS 活動報名中心</title>
+<title data-org-tpl="活動報名｜{org} 活動報名中心">活動報名｜BS 活動報名中心</title>
 <link rel="stylesheet" href="css/common.css">
 </head>
 <body>
@@ -92,6 +92,8 @@
 
 <script type="module">
 import { auth, db } from "./js/firebase-config.js";
+import { initOrg } from "./js/site.js";
+initOrg(db);
 import {
   GoogleAuthProvider, signInWithPopup, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";

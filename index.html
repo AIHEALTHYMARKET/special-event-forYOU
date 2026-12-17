@@ -3,15 +3,15 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BS 活動報名中心</title>
+<title data-org-tpl="{org} 活動報名中心">BS 活動報名中心</title>
 <link rel="stylesheet" href="css/common.css">
 </head>
 <body>
 <main class="container">
 
   <section class="card hero">
-    <div class="badge">🎉 BS EVENTS</div>
-    <h1>BS 活動報名中心</h1>
+    <div class="badge">🎉 <span data-org-upper>BS</span> EVENTS</div>
+    <h1><span data-org>BS</span> 活動報名中心</h1>
     <p class="muted">選擇下方活動分頁，查看詳情並報名</p>
   </section>
 
@@ -25,13 +25,15 @@
     <a class="btn btn-primary" href="my-record.html">🔎 查詢／修改我的資料</a>
   </section>
 
-  <footer class="footer">🏓 BS 活動報名中心<br><br><a href="privacy.html">🔒 隱私權政策</a></footer>
+  <footer class="footer">🏓 <span data-org>BS</span> 活動報名中心<br><br><a href="privacy.html">🔒 隱私權政策</a></footer>
 </main>
 
 <div class="lightbox" id="lightbox"><button id="lbClose" aria-label="關閉">×</button><img id="lbImg" alt=""></div>
 
 <script type="module">
 import { db } from "./js/firebase-config.js";
+import { initOrg } from "./js/site.js";
+initOrg(db);
 import { loadEvents, esc, videoHtml } from "./js/shared.js";
 
 const tabsEl = document.getElementById("tabs");

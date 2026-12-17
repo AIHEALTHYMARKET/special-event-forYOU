@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BS 活動報名｜管理員後台</title>
+<title data-org-tpl="{org} 活動報名｜管理員後台">BS 活動報名｜管理員後台</title>
 <link rel="stylesheet" href="css/manage.css">
 <style>
   .ap{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700;white-space:nowrap}
@@ -19,7 +19,7 @@
   <div class="topbar">
     <div class="brand">
       <div class="brand-icon">🏓</div>
-      <div><h1>BS 活動報名後台</h1><div class="subtitle">活動設定・報名資料管理</div></div>
+      <div><h1><span data-org>BS</span> 活動報名後台</h1><div class="subtitle">活動設定・報名資料管理</div></div>
     </div>
     <div class="top-actions">
       <a class="btn btn-orange hidden" id="scanLink" href="scan.html">📷 報到掃描</a>
@@ -51,6 +51,19 @@
 
     <!-- ================= 活動列表 ================= -->
     <div id="eventsView">
+      <div class="section-card">
+        <div class="section-title">
+          <div><h2>🏷 主辦名稱</h2><span class="muted">全站（報名頁、查詢頁、報到頁、掃描頁、後台）的標題與頁尾都會同步成這個名稱</span></div>
+        </div>
+        <div class="filters">
+          <div class="field"><label>選擇主辦單位</label>
+            <select id="orgSelect"><option value="BS">BS</option><option value="Unfinished">Unfinished</option><option value="__custom">自訂名稱…</option></select>
+          </div>
+          <div class="field hidden" id="orgCustomBox"><label>自訂名稱（最多 30 字）</label><input id="orgCustom" maxlength="30" placeholder="例如：My Club"></div>
+          <div class="field" style="align-self:flex-end"><button class="btn btn-primary" id="orgSaveBtn">💾 儲存主辦名稱</button></div>
+        </div>
+        <div class="muted" id="orgPreview" style="margin-top:6px"></div>
+      </div>
       <div class="section-card">
         <div class="section-title">
           <div><h2>所有活動</h2><span class="muted">可同時開放多個活動；報名者會在不同分頁看到各自的活動</span></div>
@@ -192,6 +205,8 @@ import {
   collection, getDocs, addDoc, setDoc, updateDoc, deleteDoc, doc, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { auth, db } from "./js/firebase-config.js";
+import { initOrg, loadOrg, saveOrg, ORG_PRESETS } from "./js/site.js";
+initOrg(db);
 import {
   ADMIN_EMAIL, PLATINUM_UIDS, RESERVED_KEYS, FIELD_TYPES, PRESET_FIELDS, LEGACY_EVENT,
   esc, tsText, newKey, loadEvents, controlHtml, readValues, statsHtml
@@ -247,9 +262,28 @@ onAuthStateChanged(auth, async user => {
 });
 
 /* ---------- 載入 ---------- */
+function renderOrgBox(name) {
+  const preset = ORG_PRESETS.includes(name);
+  $("orgSelect").value = preset ? name : "__custom";
+  $("orgCustom").value = preset ? "" : name;
+  $("orgCustomBox").classList.toggle("hidden", preset);
+  $("orgPreview").textContent = "目前主辦名稱：" + name;
+}
+$("orgSelect").onchange = () => $("orgCustomBox").classList.toggle("hidden", $("orgSelect").value !== "__custom");
+$("orgSaveBtn").onclick = async () => {
+  const v = $("orgSelect").value === "__custom" ? $("orgCustom").value.trim() : $("orgSelect").value;
+  if (!v) return alert("請輸入自訂的主辦名稱。");
+  try {
+    const n = await saveOrg(db, v);
+    renderOrgBox(n);
+    showMessage(`主辦名稱已更新為「${n}」，所有頁面會同步更新。`, "success");
+  } catch (err) { console.error(err); showMessage("儲存失敗：" + errText(err), "error"); }
+};
+
 async function loadAll() {
   try {
     events = await loadEvents(db);
+    loadOrg(db).then(renderOrgBox);
     const rs = await getDocs(collection(db, "registrations"));
     regs = rs.docs.map(d => ({ id: d.id, ...d.data() }));
     regs.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));

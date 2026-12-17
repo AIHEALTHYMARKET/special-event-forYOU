@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>報到 QR code｜BS 活動報名中心</title>
+<title data-org-tpl="報到 QR code｜{org} 活動報名中心">報到 QR code｜BS 活動報名中心</title>
 <link rel="stylesheet" href="css/common.css">
 <style>
   .pass{text-align:center}
@@ -38,11 +38,13 @@
   <section class="card pass" id="box">
     <div class="muted">載入中……</div>
   </section>
-  <footer class="footer">🏓 BS 活動報名中心</footer>
+  <footer class="footer">🏓 <span data-org>BS</span> 活動報名中心</footer>
 </main>
 
 <script type="module">
 import { db } from "./js/firebase-config.js";
+import { initOrg } from "./js/site.js";
+initOrg(db);
 import { doc, onSnapshot } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { esc, tsText } from "./js/shared.js";
 import { unlockAudio, audioReady, playSuccess, isSoundOn, setSoundOn } from "./js/checkin-fx.js";
