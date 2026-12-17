@@ -44,6 +44,11 @@
   details.past-rec>summary::after{content:"▼ 展開";font-size:12px;font-weight:700;color:#888;white-space:nowrap}
   details.past-rec[open]>summary::after{content:"▲ 摺疊"}
   details.past-rec>.past-body{padding:0 12px 12px}
+  .att{margin:10px 0 4px;text-align:left}
+  .att label{display:block;font-size:13px;font-weight:800;margin-bottom:6px}
+  .att-row{display:flex;gap:8px}
+  .att-row input{flex:1;min-width:0;padding:10px 12px;border:1px solid #cfd8d0;border-radius:10px;font-size:15px}
+  .att-show{font-size:20px;font-weight:900;margin:2px 0 8px}
 </style>
 </head>
 <body>
@@ -79,7 +84,7 @@ import {
   GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import {
-  collection, query, where, getDocs, getDoc, onSnapshot, doc
+  collection, query, where, getDocs, getDoc, onSnapshot, doc, updateDoc
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { esc, tsText, loadEvents, PRESET_FIELDS } from "./js/shared.js";
 import { unlockAudio, playSuccess } from "./js/checkin-fx.js";
@@ -197,11 +202,20 @@ function ticketHtml(t, multi) {
     : "🎫 我的報到 QR code";
   return `<div class="qr-ticket" data-ticket="${esc(t.token)}">
     <div style="font-weight:900;font-size:17px;margin-bottom:10px">${title}</div>
+    <div class="att-show">${t.p.attendeeName ? "👤 " + esc(t.p.attendeeName) : ""}</div>
     <div class="qrwrap">
       <div class="qrimg"></div>
       <div class="qr-ov"></div>
     </div>
     <div><span class="qr-state"></span></div>
+    <div class="att">
+      <label>👤 出席者名字（分享給別人時，對方會看到這個名字）</label>
+      <div class="att-row">
+        <input class="att-in" maxlength="40" value="${esc(t.p.attendeeName || "")}" placeholder="例如：小明">
+        <button type="button" class="btn btn-primary" data-saveatt="${esc(t.token)}">儲存</button>
+      </div>
+      <div class="att-msg muted" style="margin-top:4px;font-size:12px"></div>
+    </div>
     <div class="qr-actions">
       <button class="btn btn-secondary" data-copy="${esc(url)}">🔗 複製 QR 連結</button>
       <button class="btn btn-secondary" data-share="${esc(url)}">📤 分享</button>
@@ -258,6 +272,8 @@ async function hydratePassBoxes() {
           sec.innerHTML = `<div class="muted">這張票已失效或已被取消。</div>`;
           return;
         }
+        const shown = sec.querySelector(".att-show");
+        if (shown) shown.textContent = d.attendeeName ? "👤 " + d.attendeeName : "";
         const nowIn = !!d.checkedIn;
         paintState(sec, nowIn);
         if (nowIn && !prevIn) {
@@ -278,6 +294,21 @@ async function hydratePassBoxes() {
 }
 
 $("recordsArea").addEventListener("click", async e => {
+  const sv = e.target.closest("[data-saveatt]");
+  if (sv) {
+    const sec = sv.closest("[data-ticket]");
+    const msg = sec.querySelector(".att-msg");
+    const name = sec.querySelector(".att-in").value.trim().slice(0, 40);
+    sv.disabled = true; msg.textContent = "儲存中……";
+    try {
+      await updateDoc(doc(db, "passes", sv.dataset.saveatt), { attendeeName: name });
+      msg.textContent = name ? "✅ 已儲存，分享連結的人會看到這個名字。" : "✅ 已清除名字。";
+    } catch (err) {
+      console.error(err);
+      msg.textContent = "儲存失敗，請稍後再試。";
+    } finally { sv.disabled = false; }
+    return;
+  }
   const c = e.target.closest("[data-copy]");
   if (c) {
     try { await navigator.clipboard.writeText(c.dataset.copy); c.textContent = "✅ 已複製"; }

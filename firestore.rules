@@ -108,6 +108,16 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, delete: if isAdmin();
       allow update: if isAdmin()
+        /* 報名者只能修改自己那張票的「出席者名字」 */
+        || (
+          request.auth != null
+          && resource.data.valid == true
+          && exists(/databases/$(database)/documents/registrations/$(resource.data.regId))
+          && get(/databases/$(database)/documents/registrations/$(resource.data.regId)).data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attendeeName'])
+          && request.resource.data.attendeeName is string
+          && request.resource.data.attendeeName.size() <= 40
+        )
         || (
           isStaff()
           && resource.data.valid == true
