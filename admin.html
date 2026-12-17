@@ -519,8 +519,8 @@ $("saveEventBtn").onclick = async () => {
   if ($("e_platinum").checked) {
     const picked = [...document.querySelectorAll(".ptPick:checked")].map(c => c.value);
     if (!picked.length) { alert("已啟用 Platinum，請至少勾選一位 Platinum。"); return; }
-    // 全部勾選 = 存空陣列（代表全部，之後新增 Platinum 也會自動出現）
-    platinumNames = picked.length === Object.keys(PLATINUM_UIDS).length ? [] : picked;
+    // 一律存下明確勾選的名單（沒有名單的舊活動才代表「全部 Platinum」）
+    platinumNames = picked;
   }
 
   const data = {

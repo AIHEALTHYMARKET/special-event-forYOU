@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Platinum 專屬｜BS 活動報名</title>
+<title>Platinum 專屬｜活動報名</title>
 <link rel="stylesheet" href="css/manage.css">
 </head>
 <body>
@@ -154,9 +154,18 @@ async function loadData() {
   }
 }
 
-// 只列出「有 Platinum 功能的活動」及「團隊有資料的活動」
+// 主辦單位（沒設定的舊活動視為 BS）
+const evOrg = e => (e && (e.organizer === "Unfinished" || e.organizer === "BS")) ? e.organizer : "BS";
+const myName = () => Object.entries(PLATINUM_UIDS).find(([, uid]) => uid === user?.uid)?.[0];
+// 活動有指定 Platinum 名單時，只有名單內的人看得到；沒指定名單的舊活動才是全部 Platinum 都看得到
+function eligible(e) {
+  const names = Array.isArray(e.platinumNames) ? e.platinumNames : [];
+  return !names.length || names.includes(myName());
+}
+
+// 只列出「開放給我的 Platinum 活動」及「團隊有資料的活動」（別的主辦、沒選到我的活動不會出現）
 function visibleEvents() {
-  const list = events.filter(e => e.platinumEnabled || regs.some(r => r.eventId === e.id));
+  const list = events.filter(e => (e.platinumEnabled && eligible(e)) || regs.some(r => r.eventId === e.id));
   if (regs.some(r => !r.eventId)) list.push(LEGACY_EVENT);
   return list;
 }
@@ -165,7 +174,7 @@ function renderSelect() {
   const list = visibleEvents();
   $("eventSelect").innerHTML = list.map(e => {
     const n = regs.filter(r => (e.id === LEGACY_EVENT.id ? !r.eventId : r.eventId === e.id)).length;
-    return `<option value="${esc(e.id)}">${esc(e.title)}（${n}）</option>`;
+    return `<option value="${esc(e.id)}">${e.id === LEGACY_EVENT.id ? "" : "[" + esc(evOrg(e)) + "] "}${esc(e.title)}（${n}）</option>`;
   }).join("") || `<option value="">（尚無活動）</option>`;
   if (!list.some(e => e.id === eventId)) {
     // 預設選有資料的第一個活動
