@@ -91,7 +91,7 @@ import {
   GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import {
-  doc, getDoc, runTransaction, serverTimestamp
+  doc, getDoc, onSnapshot, runTransaction, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { ADMIN_EMAIL, esc, tsText } from "./js/shared.js";
 import {
@@ -164,13 +164,37 @@ async function isAllowed(user) {
   } catch (e) { console.error(e); return false; }
 }
 
-onAuthStateChanged(auth, async user => {
-  if (!user) { me = null; hideOverlay(); await stopScanner(); show(["loginCard"]); return; }
-  if (!(await isAllowed(user))) { me = null; show(["denyCard"]); return; }
+/* ---- 即時更新工作人員權限：管理員新增／移除名單時，不用重新整理就會生效 ---- */
+let staffUnsub = null;
+function stopWatchStaff() { if (staffUnsub) { try { staffUnsub(); } catch {} staffUnsub = null; } }
+async function enter(user) {
+  if (me && me.email === user.email) return;
   me = user;
   $("who").textContent = "報到人員：" + user.email;
   show(["scanCard", "logCard"]);
   await startScanner();
+}
+async function leave() {
+  me = null;
+  hideOverlay();
+  await stopScanner();
+  show(["denyCard"]);
+}
+function watchStaff(user) {
+  stopWatchStaff();
+  if (!user.email || user.email === ADMIN_EMAIL) return;       // 管理員不受名單影響
+  staffUnsub = onSnapshot(doc(db, "staff", user.email.toLowerCase()), s => {
+    if (s.exists()) enter(user);
+    else if (me) leave();
+  }, e => console.warn("staff 即時監聽失敗", e));
+}
+
+onAuthStateChanged(auth, async user => {
+  if (!user) { stopWatchStaff(); me = null; hideOverlay(); await stopScanner(); show(["loginCard"]); return; }
+  const ok = await isAllowed(user);
+  watchStaff(user);
+  if (!ok) { me = null; show(["denyCard"]); return; }
+  await enter(user);
 });
 
 /* ---- 掃描器 ---- */

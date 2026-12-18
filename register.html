@@ -96,7 +96,7 @@ import {
   GoogleAuthProvider, signInWithPopup, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import {
-  collection, addDoc, setDoc, updateDoc, getDoc, doc, serverTimestamp
+  collection, addDoc, setDoc, updateDoc, getDoc, doc, serverTimestamp, onSnapshot
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import {
   PLATINUM_UIDS, esc, loadEvents, controlHtml, readValues, uploadReceipt
@@ -108,6 +108,7 @@ const editId = params.get("edit");
 const isEdit = Boolean(editId);
 let eventId = params.get("event") || "";
 let events = [], ev = null, original = null, curOrg = "BS";
+let draft = null, evSig = "", liveUnsubs = [];   // draft：即時更新重畫表單時，保留使用者已輸入的內容
 
 // ===== 主辦單位 =====
 const ORG_HOME = { BS: "index.html", Unfinished: "unfinished.html" };
@@ -150,6 +151,7 @@ $("googleLoginBtn").onclick = async () => {
 
 onAuthStateChanged(auth, async user => {
   if (!user) {
+    stopLive();
     $("loginCard").classList.remove("hidden");
     show();
     return;
@@ -157,7 +159,7 @@ onAuthStateChanged(auth, async user => {
   $("loginCard").classList.add("hidden");
   $("email").value = user.email || "";
   $("userInfo").innerHTML = "✅ 已登入：<strong>" + esc(user.email || "") + "</strong>";
-  try { await init(user); } catch (e) { console.error(e); show("formCard"); fail(errText(e)); }
+  try { await init(user); startLive(); } catch (e) { console.error(e); show("formCard"); fail(errText(e)); }
 });
 
 function renderTabs() {
@@ -185,6 +187,7 @@ async function init(user) {
   const orgParam = params.get("org");
   curOrg = ev ? evOrg(ev) : (ORG_HOME[orgParam] ? orgParam : "BS");
   applyOrg(curOrg);
+  evSig = JSON.stringify(ev);
 
   if (!ev) {
     if (isEdit) throw new Error("這筆資料尚未歸入任何活動，請聯絡管理員。");
@@ -212,6 +215,8 @@ async function init(user) {
 }
 
 function renderForm() {
+  // 即時更新重畫時，已輸入的內容（draft）優先於原始資料
+  const src = draft ? { ...(original || {}), ...draft } : (original || null);
   $("banner").innerHTML = `${isEdit ? "✏️ 你正在修改" : "📢 你正在報名"}<br><strong>${esc(ev.title)}</strong>` +
     (ev.subtitle ? `<br>${esc(ev.subtitle)}` : "");
   $("editNotice").classList.toggle("hidden", !isEdit);
@@ -219,7 +224,7 @@ function renderForm() {
   $("dynamicFields").innerHTML = (ev.fields || []).map(f => `
     <div class="field">
       <label>${esc(f.label)} ${f.required ? '<span class="required">*</span>' : '<span class="muted">（選填）</span>'}</label>
-      ${controlHtml(f, original ? original[f.key] : "", "form")}
+      ${controlHtml(f, src ? src[f.key] : "", "form")}
     </div>`).join("");
 
   // 多張票
@@ -227,7 +232,7 @@ function renderForm() {
   if (ev.multiTicket) {
     const max = Math.max(2, parseInt(ev.maxTickets, 10) || 2);
     const approved = isEdit && original?.approval === "approved";
-    const cur = Math.min(max, Math.max(1, parseInt(original?.ticketCount, 10) || 1));
+    const cur = Math.min(max, Math.max(1, parseInt(src?.ticketCount, 10) || 1));
     $("ticketCount").innerHTML = Array.from({ length: max }, (_, i) => `<option value="${i + 1}">${i + 1} 張</option>`).join("");
     $("ticketCount").value = String(cur);
     $("ticketCount").disabled = approved;
@@ -256,8 +261,10 @@ function renderForm() {
         if (original?.platinum && !list.includes(original.platinum)) list.push(original.platinum);
         return list;
       })().map(n => `<option>${esc(n)}</option>`).join("");
-    if (original) $("platinum").value = original.platinum || "";
+    if (src) $("platinum").value = src.platinum || "";
     if (isEdit) { $("platinum").disabled = true; $("platinumHelp").classList.remove("hidden"); }
+  } else {
+    $("platinumField").classList.add("hidden");
   }
 
   // 費用與繳費資料
@@ -267,6 +274,8 @@ function renderForm() {
       (ev.fee ? `<div class="price-main">${esc(ev.fee)}</div>` : "") +
       (ev.paymentText ? `<div class="pay">${esc(ev.paymentText)}</div>` : "") +
       (ev.paymentImage ? `<img src="${esc(ev.paymentImage)}" alt="繳費資料">` : "");
+  } else {
+    $("priceBox").classList.add("hidden");
   }
 
   // 收據
@@ -276,6 +285,8 @@ function renderForm() {
       $("receiptReq").classList.add("hidden");
       $("existingReceipt").classList.remove("hidden");
     }
+  } else {
+    $("receiptField").classList.add("hidden");
   }
   $("submitBtn").textContent = isEdit ? "💾 儲存修改" : "🚀 提交報名";
 }
@@ -387,6 +398,76 @@ $("regForm").addEventListener("submit", async e => {
   }
   $("submitBtn").disabled = false;
 });
+
+/* =====================================================
+   即時更新：管理員改了活動設定，這個頁面不用重新整理
+===================================================== */
+function stopLive() { liveUnsubs.forEach(f => { try { f(); } catch {} }); liveUnsubs = []; }
+
+function captureDraft() {
+  try {
+    return {
+      ...readValues($("regForm"), ev?.fields || []),
+      platinum: $("platinum")?.value || "",
+      ticketCount: $("ticketCount")?.value || ""
+    };
+  } catch { return null; }
+}
+
+function applyLiveEvents(list) {
+  events = list;
+  // 已經送出報名（成功頁）就不再動畫面
+  if (!$("successCard").classList.contains("hidden")) { ev = events.find(e => e.id === eventId) || ev; return; }
+  renderTabs();
+  const next = events.find(e => e.id === eventId) || null;
+  const sig = JSON.stringify(next);
+  if (sig === evSig) return;              // 這個活動沒有變，不重畫（保留你正在輸入的內容）
+  evSig = sig;
+
+  if (!next) {                            // 活動被刪除或改成草稿
+    if (ev && !isEdit) { ev = null; $("formCard").classList.add("hidden"); $("closedCard").classList.remove("hidden"); }
+    return;
+  }
+  const wasHidden = $("formCard").classList.contains("hidden");
+  const typed = wasHidden ? null : captureDraft();   // 先用舊欄位把已輸入的內容讀出來
+  ev = next;
+  curOrg = evOrg(ev);
+  applyOrg(curOrg);
+  $("pageTitle").textContent = ev.title;
+  document.title = "報名｜" + ev.title;
+
+  if (!isEdit && ev.status !== "open") {  // 活動剛被關閉報名
+    $("formCard").classList.add("hidden");
+    $("closedCard").classList.remove("hidden");
+    return;
+  }
+  $("closedCard").classList.add("hidden");
+  draft = typed;
+  renderForm();
+  draft = null;
+  $("formCard").classList.remove("hidden");
+}
+
+function startLive() {
+  stopLive();
+  liveUnsubs.push(onSnapshot(collection(db, "events"), async () => {
+    try { applyLiveEvents(await loadEvents(db)); } catch (e) { console.warn(e); }
+  }, e => console.warn("events 即時監聽失敗", e)));
+
+  // 修改模式：這筆報名的審核狀態／票數被管理員更動時，同步更新畫面（保留已輸入內容）
+  if (isEdit) {
+    liveUnsubs.push(onSnapshot(doc(db, "registrations", editId), s => {
+      if (!s.exists() || !original || !ev) return;
+      const d = s.data();
+      if (d.approval === original.approval && d.ticketCount === original.ticketCount) return;
+      if (!$("successCard").classList.contains("hidden")) return;
+      draft = captureDraft();
+      original = d;
+      renderForm();
+      draft = null;
+    }, e => console.warn("registration 即時監聽失敗", e)));
+  }
+}
 
 /* ---- 免審核：自動產生票券 ---- */
 function newToken() {
