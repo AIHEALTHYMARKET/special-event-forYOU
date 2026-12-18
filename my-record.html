@@ -258,7 +258,13 @@ async function hydratePassBoxes() {
         if (p && p.valid !== false && p.regId === regId) tickets.push({ token, p });
       } catch (e) { console.warn("read pass failed", e); }
     }
-    if (!tickets.length) { box.innerHTML = waiting; continue; }
+    if (!tickets.length) {
+      box.innerHTML = waiting;
+      // 免審核活動：票券可能還在產生中，稍後自動再讀一次
+      if (passRetry < 6) { passRetry++; setTimeout(() => { const u = auth.currentUser; if (u && !isTypingAttendee()) loadAll(u, true); }, 1500); }
+      continue;
+    }
+    passRetry = 0;
     tickets.sort((a, b) => (a.p.ticketNo || 0) - (b.p.ticketNo || 0));
 
     const multi = tickets.length > 1;
@@ -371,10 +377,11 @@ $("recordsArea").addEventListener("click", e => {
   document.querySelectorAll("[data-rpanel]").forEach(p => p.classList.toggle("hidden", p.dataset.rpanel !== t.dataset.rtab));
 });
 
-async function loadAll(user) {
+async function loadAll(user, soft = false) {
   stopLive();
   const area = $("recordsArea");
-  area.className = "muted"; area.textContent = "正在讀取你的資料……";
+  const keepTab = soft ? (document.querySelector(".rec-tab.active")?.dataset.rtab || "up") : "up";
+  if (!soft) { area.className = "muted"; area.textContent = "正在讀取你的資料……"; }
   try {
     const [events, snap] = await Promise.all([
       loadEvents(db),
@@ -429,12 +436,40 @@ async function loadAll(user) {
         ${past.join("") || `<div class="closed-box">沒有已過的活動資料。</div>`}
       </div>`;
 
+    if (keepTab === "past") document.querySelector('[data-rtab="past"]')?.click();
     await hydratePassBoxes();
   } catch (e) {
     console.error(e);
     area.className = "status error";
     area.textContent = "讀取資料失敗：" + (e.message || "請稍後再試。");
   }
+}
+
+/* ---- 即時更新：報名資料、活動設定有變動時，自動刷新這個頁面 ---- */
+let recLive = [], recSig = { r: null, e: null }, reloadTimer = null, reloadPending = false, passRetry = 0;
+function stopRecLive() { recLive.forEach(f => { try { f(); } catch {} }); recLive = []; clearTimeout(reloadTimer); }
+function isTypingAttendee() { const a = document.activeElement; return !!(a && a.classList && a.classList.contains("att-in")); }
+function softReload() {
+  const u = auth.currentUser;
+  if (!u) return;
+  if (isTypingAttendee()) { reloadPending = true; return; }   // 正在輸入出席者名字時先不刷新
+  loadAll(u, true);
+}
+document.addEventListener("focusout", () => {
+  if (!reloadPending) return;
+  setTimeout(() => { if (!isTypingAttendee()) { reloadPending = false; softReload(); } }, 300);
+});
+function startRecLive(user) {
+  stopRecLive();
+  recSig = { r: null, e: null };
+  const watch = (key, q) => recLive.push(onSnapshot(q, s => {
+    const sig = JSON.stringify(s.docs.map(d => [d.id, d.data()]));
+    const changed = recSig[key] !== null && sig !== recSig[key];
+    recSig[key] = sig;
+    if (changed) { clearTimeout(reloadTimer); reloadTimer = setTimeout(softReload, 300); }
+  }, e => console.warn("即時監聽失敗", e)));
+  watch("r", query(collection(db, "registrations"), where("email", "==", user.email)));
+  watch("e", collection(db, "events"));
 }
 
 onAuthStateChanged(auth, async user => {
@@ -445,8 +480,10 @@ onAuthStateChanged(auth, async user => {
     $("loginStatus").className = "status success";
     $("loginStatus").textContent = "已登入：" + (user.email || "Google 帳號");
     await loadAll(user);
+    startRecLive(user);
   } else {
     stopLive();
+    stopRecLive();
     $("loginButton").classList.remove("hidden");
     $("logoutButton").classList.add("hidden");
     $("recordsSection").classList.add("hidden");

@@ -96,7 +96,7 @@ import {
   GoogleAuthProvider, signInWithPopup, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import {
-  collection, addDoc, updateDoc, getDoc, doc, serverTimestamp
+  collection, addDoc, setDoc, updateDoc, getDoc, doc, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import {
   PLATINUM_UIDS, esc, loadEvents, controlHtml, readValues, uploadReceipt
@@ -363,12 +363,20 @@ $("regForm").addEventListener("submit", async e => {
     }
 
     data.createdAt = serverTimestamp();
-    await addDoc(collection(db, "registrations"), data);
+    const regRef = await addDoc(collection(db, "registrations"), data);
+
+    // 免審核活動：報名成功後自動產生報到 QR code（失敗時仍保留報名，改由管理員審核）
+    let autoOk = false;
+    if (ev.autoApprove) {
+      try { await autoIssuePasses(regRef.id, data, ev, ticketCount); autoOk = true; }
+      catch (e) { console.warn("自動產生 QR 失敗，改由管理員審核", e); }
+    }
 
     $("successText").textContent = ev.successMessage ||
       `你已成功報名「${ev.title}」。` +
       (ev.multiTicket ? `\n共 ${ticketCount} 張票，審核通過後每張票都會有各自的報到 QR code。` : "") +
       (ev.receiptRequired ? "\n繳費收據也已成功保存。" : "");
+    if (autoOk) $("successText").textContent += "\n✅ 本活動免審核，你的報到 QR code 已自動產生，請到「查看我的資料」查看。";
     show("successCard");
   } catch (err) {
     console.error(err);
@@ -379,6 +387,30 @@ $("regForm").addEventListener("submit", async e => {
   }
   $("submitBtn").disabled = false;
 });
+
+/* ---- 免審核：自動產生票券 ---- */
+function newToken() {
+  const a = new Uint8Array(16);
+  crypto.getRandomValues(a);
+  return [...a].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+async function autoIssuePasses(regId, data, ev, n) {
+  const count = n >= 1 ? n : 1;
+  const tokens = Array.from({ length: count }, newToken);
+  // 先在報名資料登記票券（票數＝票券上限），再建立每一張票
+  await updateDoc(doc(db, "registrations", regId), {
+    approval: "approved", passToken: tokens[0], passTokens: tokens, approvedAt: serverTimestamp()
+  });
+  const f0 = (ev.fields || [])[0];
+  const name = String((f0 && data[f0.key]) || data.googleName || data.email || "");
+  for (let i = 0; i < count; i++) {
+    await setDoc(doc(db, "passes", tokens[i]), {
+      regId, eventId: ev.id, eventTitle: ev.title || "", name, email: data.email || "",
+      valid: true, ticketNo: i + 1, ticketTotal: count,
+      checkedIn: false, checkedInAt: null, checkedInBy: "", createdAt: serverTimestamp()
+    });
+  }
+}
 
 $("continueBtn").onclick = () => {
   $("regForm").reset();

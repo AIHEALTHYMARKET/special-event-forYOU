@@ -11,6 +11,21 @@
   .ap-wait{background:#fff3c4;color:#7a5f10}
   .ap-in{background:#dbeafe;color:#1d4ed8}
   .staff-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #e5eee9;flex-wrap:wrap}
+
+  /* 報名者完整資料視窗 */
+  .name-link{background:none;border:0;padding:0;color:#2f6f4a;font-weight:800;text-decoration:underline;cursor:pointer;font-size:inherit;text-align:left;font-family:inherit}
+  #regModal{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2000;display:none;align-items:flex-start;justify-content:center;overflow:auto;padding:20px 12px}
+  #regModal.show{display:flex}
+  #regModal .mcard{background:#fff;border-radius:16px;max-width:560px;width:100%;padding:18px 18px 22px;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+  #regModal .mhead{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
+  #regModal .mhead h2{margin:0;font-size:20px}
+  #regModal .mrow{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid #eee;font-size:14px;word-break:break-word}
+  #regModal .mrow b{min-width:92px;color:#666;font-weight:700}
+  #regModal .mtick{border:1px solid #ddd;border-radius:14px;padding:14px;text-align:center;margin-top:12px}
+  #regModal .mtick .mt-title{font-weight:900;margin-bottom:6px}
+  #regModal .mtick .qrimg{display:inline-block;margin:8px 0}
+  #regModal .mtick .mt-state{font-size:13px;margin-top:4px}
+  #regModal .msec{font-weight:900;margin:16px 0 4px;font-size:16px}
 </style>
 </head>
 <body>
@@ -99,6 +114,7 @@
         <div class="field"><label>繳費資料文字</label><textarea id="e_payText" rows="3" placeholder="Beneficiary name: ...&#10;Account number: ...&#10;Bank name: ..."></textarea></div>
         <div class="field"><label>繳費資料圖片連結（選填）</label><input id="e_payImg"></div>
         <label class="check"><input type="checkbox" id="e_receipt"> 需要上傳繳費收據（JPG）</label>
+        <label class="check"><input type="checkbox" id="e_auto"> ⚡ 不需審核：報名成功後自動產生報到 QR code（不用等管理員審核通過）</label>
         <label class="check"><input type="checkbox" id="e_platinum"> 需要選擇 Platinum（啟用後 Platinum 後台會看到這個活動的資料）</label>
         <div class="field hidden" id="platinumPickBox" style="margin-left:4px">
           <label>這個活動開放哪些 Platinum？（只勾選有舉辦的人，沒勾的不會出現在報名頁與篩選）</label>
@@ -202,12 +218,21 @@
   </section>
 </main>
 
+
+<!-- 報名者完整資料＋QR code -->
+<div id="regModal" role="dialog" aria-modal="true">
+  <div class="mcard">
+    <div class="mhead"><h2 id="mTitle">報名資料</h2><button type="button" class="btn btn-sm btn-secondary" id="mClose">✕ 關閉</button></div>
+    <div id="mBody"></div>
+  </div>
+</div>
+
 <script type="module">
 import {
   onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import {
-  collection, getDocs, addDoc, setDoc, updateDoc, deleteDoc, doc, serverTimestamp
+  collection, getDocs, addDoc, setDoc, updateDoc, deleteDoc, doc, serverTimestamp, onSnapshot
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { auth, db } from "./js/firebase-config.js";
 
@@ -266,8 +291,48 @@ onAuthStateChanged(auth, async user => {
   $("logoutBtn").classList.toggle("hidden", !ok);
   $("refreshBtn").classList.toggle("hidden", !ok);
   $("scanLink").classList.toggle("hidden", !ok);
-  if (ok) await loadAll();
+  if (ok) { await loadAll(); startLive(); } else { stopLive(); }
 });
+
+/* ---------- 即時更新（不用重新整理） ---------- */
+let liveUnsubs = [], liveTimer = null, regDirty = false, ptDirty = false;
+function stopLive() { liveUnsubs.forEach(f => { try { f(); } catch {} }); liveUnsubs = []; clearTimeout(liveTimer); }
+function scheduleLive() { clearTimeout(liveTimer); liveTimer = setTimeout(renderLive, 200); }
+function renderLive() {
+  try {
+    renderLegacyBox();
+    renderEventList();
+    renderRegEventSelect();
+    renderRegs(regDirty);                  // 正在編輯表格時只更新統計，避免打到一半的內容被洗掉
+    renderStaff();
+    if (!ptDirty) renderPt();
+    if (modalSt.regId) refreshModal();
+  } catch (e) { console.warn("即時更新失敗", e); }
+}
+function startLive() {
+  stopLive();
+  const warn = n => err => console.warn(n + " 即時監聽失敗（請確認 Firestore Rules）", err);
+  liveUnsubs.push(onSnapshot(collection(db, "registrations"), s => {
+    regs = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    regs.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+    scheduleLive();
+  }, warn("registrations")));
+  liveUnsubs.push(onSnapshot(collection(db, "passes"), s => {
+    passes = Object.fromEntries(s.docs.map(d => [d.id, d.data()]));
+    scheduleLive();
+  }, warn("passes")));
+  liveUnsubs.push(onSnapshot(collection(db, "staff"), s => {
+    staffList = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    scheduleLive();
+  }, warn("staff")));
+  liveUnsubs.push(onSnapshot(collection(db, "platinumEmails"), s => {
+    ptEmails = Object.fromEntries(s.docs.map(d => [d.id, d.data().name || ""]));
+    scheduleLive();
+  }, warn("platinumEmails")));
+  liveUnsubs.push(onSnapshot(collection(db, "events"), async () => {
+    try { events = await loadEvents(db); scheduleLive(); } catch (e) { console.warn(e); }
+  }, warn("events")));
+}
 
 /* ---------- 載入 ---------- */
 async function loadAll() {
@@ -356,6 +421,7 @@ function renderEventList() {
           <h3>${esc(ev.title || "（未命名）")}</h3>
           <span class="badge badge-${ev.status}">${STATUS_TEXT[ev.status] || ev.status}</span>
           <span class="badge" style="background:#eef2ff;color:#3730a3">🏷 ${esc(evOrg(ev))}</span>
+          ${ev.autoApprove ? `<span class="badge" style="background:#fff4d6;color:#8a5a00">⚡ 免審核</span>` : ""}
           <span class="muted"> ｜ 報名 ${n} 筆 ｜ ${(ev.fields || []).length} 個欄位</span>
         </div>
         <div class="event-card-actions">
@@ -434,6 +500,7 @@ function openEditor(ev) {
   $("e_payText").value = ev?.paymentText || "";
   $("e_payImg").value = ev?.paymentImage || "";
   $("e_receipt").checked = !!ev?.receiptRequired;
+  $("e_auto").checked = !!ev?.autoApprove;
   $("e_platinum").checked = !!ev?.platinumEnabled;
   renderPlatinumPick(ev);
   $("platinumPickBox").classList.toggle("hidden", !$("e_platinum").checked);
@@ -560,6 +627,7 @@ $("saveEventBtn").onclick = async () => {
     paymentText: $("e_payText").value.trim(),
     paymentImage: $("e_payImg").value.trim(),
     receiptRequired: $("e_receipt").checked,
+    autoApprove: $("e_auto").checked,
     platinumEnabled: $("e_platinum").checked,
     platinumNames,
     multiTicket: $("e_multi").checked,
@@ -594,6 +662,125 @@ $("saveEventBtn").onclick = async () => {
 /* =====================================================
    報名資料
 ===================================================== */
+/* =====================================================
+   點擊報名者名字：完整報名資料＋QR code（即時更新報到狀態）
+===================================================== */
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const el = document.createElement("script");
+    el.src = src; el.onload = res; el.onerror = () => rej(new Error("load fail"));
+    document.head.appendChild(el);
+  });
+}
+async function ensureQr() {
+  if (window.QRCode) return true;
+  for (const src of [
+    "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js",
+    "https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js",
+    "https://unpkg.com/qrcodejs@1.0.0/qrcode.min.js"
+  ]) { try { await loadScript(src); if (window.QRCode) return true; } catch {} }
+  return false;
+}
+function drawQr(el, text, size) {
+  el.innerHTML = "";
+  new QRCode(el, { text, width: size, height: size, correctLevel: QRCode.CorrectLevel.M });
+}
+function valText(v) {
+  if (Array.isArray(v)) return v.join("、");
+  if (v && typeof v === "object") return JSON.stringify(v);
+  return String(v ?? "");
+}
+function passPageUrl(token) { return new URL("pass.html?t=" + encodeURIComponent(token), location.href).href; }
+
+let modalSt = { regId: "", sig: "", unsubs: [] };
+function stopModalLive() { modalSt.unsubs.forEach(f => { try { f(); } catch {} }); modalSt.unsubs = []; }
+function closeModal() {
+  stopModalLive();
+  modalSt = { regId: "", sig: "", unsubs: [] };
+  $("regModal").classList.remove("show");
+}
+$("mClose").onclick = closeModal;
+$("regModal").addEventListener("click", e => { if (e.target.id === "regModal") closeModal(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && modalSt.regId) closeModal(); });
+
+function openRegModal(regId) {
+  modalSt.regId = regId;
+  modalSt.sig = "";
+  $("regModal").classList.add("show");
+  buildModal();
+}
+function refreshModal() {
+  const r = regs.find(x => x.id === modalSt.regId);
+  const sig = JSON.stringify(r || null);
+  if (sig === modalSt.sig) return;     // 這筆資料沒變，不重畫（避免 QR 閃爍）
+  buildModal();
+}
+
+async function buildModal() {
+  const r = regs.find(x => x.id === modalSt.regId);
+  stopModalLive();
+  modalSt.sig = JSON.stringify(r || null);
+  if (!r) { $("mTitle").textContent = "報名資料"; $("mBody").innerHTML = `<div class="muted">這筆資料已不存在。</div>`; return; }
+  const ev = modalEvent();
+  const fields = ev?.fields || [];
+  $("mTitle").textContent = "👤 " + passName(r, ev);
+
+  const rows = [];
+  fields.forEach(f => rows.push([f.label, esc(valText(r[f.key]))]));
+  rows.push(["Google 名稱", esc(r.googleName || "-")]);
+  rows.push(["Google Email", esc(r.email || "-")]);
+  if (ev?.platinumEnabled || r.platinum) rows.push(["所屬 Platinum", esc(r.platinum || "-")]);
+  rows.push(["購買票數", esc(String(ticketCountOf(r))) + " 張"]);
+  if (r.receiptDriveUrl) rows.push(["繳費收據", `<a href="${esc(r.receiptDriveUrl)}" target="_blank" rel="noopener">查看收據</a>`]);
+  rows.push(["報名時間", esc(tsText(r.createdAt))]);
+
+  const tokens = tokensOf(r);
+  const ticketsHtml = tokens.length
+    ? tokens.map((t, i) => `<div class="mtick" data-tk="${esc(t)}">
+        <div class="mt-title">🎫 第 ${i + 1} 張／共 ${tokens.length} 張</div>
+        <div class="mt-name"></div>
+        <div class="qrimg"></div>
+        <div class="mt-state muted">⏳ 讀取中……</div>
+        <div class="mt-link"></div>
+      </div>`).join("")
+    : `<div class="muted" style="margin-top:8px">⏳ 尚未審核通過，審核通過後這裡會出現 QR code。</div>`;
+
+  $("mBody").innerHTML = rows.map(([k, v]) => `<div class="mrow"><b>${esc(k)}</b><span>${v}</span></div>`).join("") +
+    `<div class="msec">🎫 報到 QR code</div>` + ticketsHtml;
+
+  if (!tokens.length) return;
+  const qrReady = await ensureQr();
+  if (modalSt.regId !== r.id) return;      // 等待期間視窗已關閉或換人
+  for (const t of tokens) {
+    const box = $("mBody").querySelector(`[data-tk="${t}"]`);
+    if (!box) continue;
+    modalSt.unsubs.push(onSnapshot(doc(db, "passes", t), s => {
+      const d = s.exists() ? s.data() : null;
+      const state = box.querySelector(".mt-state");
+      if (!d) { state.textContent = "⏳ 票券產生中……"; return; }
+      if (d.valid === false) {
+        box.querySelector(".qrimg").innerHTML = "";
+        box.querySelector(".mt-link").innerHTML = "";
+        state.textContent = "🚫 這張票已取消／失效";
+        return;
+      }
+      box.querySelector(".mt-name").textContent = d.attendeeName ? "👤 " + d.attendeeName : "";
+      const qr = box.querySelector(".qrimg");
+      if (!qr.dataset.drawn) {
+        qr.dataset.drawn = "1";
+        if (qrReady) drawQr(qr, "BSCI:" + t, 190);
+        else qr.innerHTML = `<div class="muted">QR 元件無法載入，請用下方連結開啟。</div>`;
+      }
+      state.textContent = d.checkedIn
+        ? "📍 已報到" + (d.checkedInAt ? "｜" + tsText(d.checkedInAt) : "") + (d.checkedInBy ? "｜" + d.checkedInBy : "")
+        : "✅ 尚未報到";
+      box.querySelector(".mt-link").innerHTML = `<a href="${esc(passPageUrl(t))}" target="_blank" rel="noopener">🖼 開啟全螢幕頁</a>`;
+    }, err => { console.warn("pass 即時讀取失敗", err); box.querySelector(".mt-state").textContent = "無法讀取這張票的狀態"; }));
+  }
+}
+
+function modalEvent() { return getRegEvent(); }
+
 function getRegEvent() {
   if (regEventId === LEGACY_EVENT.id) return LEGACY_EVENT;
   return events.find(e => e.id === regEventId) || null;
@@ -609,9 +796,9 @@ function renderRegEventSelect() {
   $("regEventSelect").value = regEventId;
 }
 $("regEventSelect").onchange = () => { regEventId = $("regEventSelect").value; $("platinumFilter").value = ""; renderRegs(); };
-$("regSearch").oninput = renderRegs;
-$("platinumFilter").onchange = renderRegs;
-$("apFilter").onchange = renderRegs;
+$("regSearch").oninput = () => renderRegs();
+$("platinumFilter").onchange = () => renderRegs();
+$("apFilter").onchange = () => renderRegs();
 
 /* ----- 審核／報到狀態 ----- */
 function ticketCountOf(r) { const n = parseInt(r.ticketCount, 10); return n >= 1 ? n : 1; }
@@ -712,7 +899,7 @@ function statusCell(r) {
   return `<span class="ap ap-ok">✅ 已通過</span>`;
 }
 
-function renderRegs() {
+function renderRegs(skipTable) {
   const ev = getRegEvent();
   $("statAll").textContent = regs.length;
   if (!ev) {
@@ -735,6 +922,8 @@ function renderRegs() {
   const inTickets = apr.reduce((sum, r) => sum + checkedCount(r), 0);
   $("statCheckedIn").textContent = inTickets + " / " + aprTickets;
   $("fieldStats").innerHTML = statsHtml(ev.fields || [], all);
+  if (skipTable === true) return;     // 正在編輯表格時，只更新統計數字，不重畫表格
+  regDirty = false;
 
   // Platinum 篩選
   const showPt = ev.platinumEnabled;
@@ -748,7 +937,7 @@ function renderRegs() {
   const list = currentRegs();
   const fields = ev.fields || [];
   const multi = !!ev.multiTicket;
-  $("regHead").innerHTML = `<tr><th>#</th><th>審核／報到</th><th>Google Email</th>` +
+  $("regHead").innerHTML = `<tr><th>#</th><th>審核／報到</th><th>報名者／Email</th>` +
     fields.map(f => `<th>${esc(f.label)}</th>`).join("") +
     (showPt ? `<th>Platinum</th>` : "") +
     (multi ? `<th>票數</th>` : "") +
@@ -764,7 +953,7 @@ function renderRegs() {
     <tr data-id="${esc(r.id)}">
       <td>${i + 1}</td>
       <td>${statusCell(r)}</td>
-      <td class="readonly">${esc(r.email || "")}</td>
+      <td><button type="button" class="name-link" data-view="1">${esc(passName(r, ev) || "（未填）")}</button><div class="readonly" style="font-size:11px">${esc(r.email || "")}</div></td>
       ${fields.map(f => `<td>${controlHtml(f, r[f.key], "cell")}</td>`).join("")}
       ${showPt ? `<td><select name="__platinum"><option value="">未選</option>${[...new Set([...eventPlatinums(ev), ...(r.platinum ? [r.platinum] : [])])].map(n => `<option ${r.platinum === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></td>` : ""}
       ${multi ? `<td><input name="__tickets" type="number" min="1" max="50" value="${ticketCountOf(r)}" style="width:64px;padding:6px"></td>` : ""}
@@ -781,7 +970,11 @@ function renderRegs() {
     </tr>`).join("");
 }
 
+$("regBody").addEventListener("input", () => { regDirty = true; });
+$("regBody").addEventListener("change", () => { regDirty = true; });
 $("regBody").addEventListener("click", async e => {
+  const view = e.target.closest("[data-view]");
+  if (view) { openRegModal(view.closest("tr").dataset.id); return; }
   const btn = e.target.closest("[data-act]");
   if (!btn) return;
   const tr = btn.closest("tr");
@@ -924,6 +1117,7 @@ $("exportBtn").onclick = () => {
    Platinum 登入 Email（每位最多 3 個）
 ===================================================== */
 function renderPt() {
+  ptDirty = false;
   $("ptList").innerHTML = Object.keys(PLATINUM_UIDS).map(name => {
     const mine = Object.entries(ptEmails).filter(([, n]) => n === name).map(([e]) => e).sort();
     const inputs = [0, 1, 2].map(i =>
@@ -936,6 +1130,7 @@ function renderPt() {
   }).join("");
 }
 
+$("ptList").addEventListener("input", () => { ptDirty = true; });
 $("ptList").addEventListener("click", async e => {
   const b = e.target.closest("[data-ptsave]");
   if (!b) return;

@@ -24,6 +24,7 @@
     <p class="muted">已報名的朋友，可以登入 Google 查看自己報名了哪些活動，並修改允許修改的內容。</p>
     <a class="btn btn-primary" data-myrec href="my-record.html">🔎 查詢／修改我的資料</a>
     <a class="btn btn-secondary" id="platinumLink" style="display:none;margin-top:10px" href="platinum.html">💎 Platinum 後台</a>
+    <a class="btn btn-secondary" id="adminLink" style="display:none;margin-top:10px" href="admin.html">🛠 管理員後台</a>
   </section>
 
   <footer class="footer">🏓 <span data-org>BS</span> 活動報名中心<br><br><a href="privacy.html">🔒 隱私權政策</a></footer>
@@ -33,15 +34,19 @@
 
 <script type="module">
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
-import { doc, getDoc } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
+import { doc, getDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { auth, db } from "./js/firebase-config.js";
-import { loadEvents, esc, videoHtml, PLATINUM_UIDS } from "./js/shared.js";
+import { loadEvents, esc, videoHtml, PLATINUM_UIDS, ADMIN_EMAIL } from "./js/shared.js";
 
 // 只有 Platinum 帳號登入時，才會顯示「Platinum 後台」連結
 const ptLink = document.getElementById("platinumLink");
+const adminLink = document.getElementById("adminLink");
 onAuthStateChanged(auth, async u => {
   ptLink.style.display = "none";
+  adminLink.style.display = "none";
   if (!u) return;
+  // 只有管理員帳號看得到「管理員後台」連結
+  if (u.email && ADMIN_EMAIL && u.email.toLowerCase() === String(ADMIN_EMAIL).toLowerCase()) adminLink.style.display = "";
   try {
     if (Object.values(PLATINUM_UIDS).includes(u.uid)) { ptLink.style.display = ""; return; }
     if (u.email && u.emailVerified) {
@@ -140,21 +145,44 @@ area.addEventListener("click", e => {
   if (img) openLb(img.dataset.lb);
 });
 
-(async () => {
-  try {
-    events = (await loadEvents(db)).filter(e => e.status !== "draft" && evOrg(e) === ORG);
-    // 開放中的活動排前面
-    events.sort((a, b) => (b.status === "open") - (a.status === "open") || (b.order || 0) - (a.order || 0));
-    if (!events.length) {
-      area.innerHTML = `<div class="card muted" style="text-align:center">目前沒有活動，敬請期待 ☀️</div>`;
-      return;
-    }
+let lastSig = "";
+function applyEvents(list, first) {
+  const next = list.filter(e => e.status !== "draft" && evOrg(e) === ORG);
+  // 開放中的活動排前面
+  next.sort((a, b) => (b.status === "open") - (a.status === "open") || (b.order || 0) - (a.order || 0));
+  const sig = JSON.stringify(next);
+  if (!first && sig === lastSig) return;      // 活動資料沒變就不重畫（避免影片被中斷）
+  lastSig = sig;
+  const prevCur = events.find(e => e.id === currentId);
+  events = next;
+  if (!events.length) {
+    tabsEl.innerHTML = "";
+    currentId = "";
+    area.innerHTML = `<div class="card muted" style="text-align:center">目前沒有活動，敬請期待 ☀️</div>`;
+    return;
+  }
+  if (first) {
     const hash = decodeURIComponent((location.hash.match(/event=([^&]+)/) || [])[1] || "");
     select(events.some(e => e.id === hash) ? hash : events[0].id);
+    return;
+  }
+  const cur = events.find(e => e.id === currentId);
+  if (!cur) { select(events[0].id); return; }
+  renderTabs();
+  if (JSON.stringify(prevCur) !== JSON.stringify(cur)) renderEvent();
+}
+
+(async () => {
+  try {
+    applyEvents(await loadEvents(db), true);
   } catch (err) {
     console.error(err);
     area.innerHTML = `<div class="card status error">活動載入失敗：${esc(err.message)}</div>`;
   }
+  // 即時更新：管理員改了活動，這個頁面不用重新整理就會跟著變
+  onSnapshot(collection(db, "events"), async () => {
+    try { applyEvents(await loadEvents(db), false); } catch (e) { console.warn(e); }
+  }, e => console.warn("events 即時監聽失敗", e));
 })();
 </script>
 </body>

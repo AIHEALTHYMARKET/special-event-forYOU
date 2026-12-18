@@ -135,7 +135,28 @@ service cloud.firestore {
     match /passes/{token} {
       allow get: if true;
       allow list: if isAdmin();
-      allow create, delete: if isAdmin();
+      allow delete: if isAdmin();
+
+      /* 新增：管理員；或「免審核活動」的報名者替自己的報名產生票券
+         - 票券 token 必須是報名資料裡 passTokens 內已登記的
+         - 張數受 passTokens 數量（＝票數）限制，且不能一建立就是已報到 */
+      allow create: if isAdmin()
+        || (
+          request.auth != null
+          && exists(/databases/$(database)/documents/registrations/$(request.resource.data.regId))
+          && get(/databases/$(database)/documents/registrations/$(request.resource.data.regId)).data.uid == request.auth.uid
+          && get(/databases/$(database)/documents/registrations/$(request.resource.data.regId)).data.get('approval', 'pending') == 'approved'
+          && token in get(/databases/$(database)/documents/registrations/$(request.resource.data.regId)).data.get('passTokens', [])
+          && get(/databases/$(database)/documents/registrations/$(request.resource.data.regId)).data.eventId == request.resource.data.eventId
+          && eventOf(request.resource.data.eventId).get('autoApprove', false) == true
+          && request.resource.data.valid == true
+          && request.resource.data.checkedIn == false
+          && request.resource.data.get('checkedInBy', '') == ''
+          && request.resource.data.ticketNo is int
+          && request.resource.data.ticketNo >= 1
+          && request.resource.data.ticketNo <= get(/databases/$(database)/documents/registrations/$(request.resource.data.regId)).data.get('ticketCount', 1)
+        );
+
       allow update: if isAdmin()
         /* 報名者只能修改自己那張票的「出席者名字」 */
         || (
@@ -223,6 +244,20 @@ service cloud.firestore {
             && request.resource.data.uid == resource.data.uid
             && request.resource.data.email == resource.data.email
             && request.resource.data.eventId == resource.data.eventId
+          )
+          ||
+          /* 免審核活動：報名者第一次報名後，自行登記票券 token 並標記為已通過 */
+          (
+            resource.data.email == request.auth.token.email
+            && resource.data.get('approval', 'pending') != 'approved'
+            && !resource.data.keys().hasAny(['passToken', 'passTokens'])
+            && eventOf(resource.data.eventId).get('autoApprove', false) == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['approval', 'passToken', 'passTokens', 'approvedAt'])
+            && request.resource.data.approval == 'approved'
+            && request.resource.data.passTokens is list
+            && request.resource.data.passTokens.size() == resource.data.get('ticketCount', 1)
+            && request.resource.data.passToken == request.resource.data.passTokens[0]
+            && request.resource.data.approvedAt == request.time
           )
           ||
           (

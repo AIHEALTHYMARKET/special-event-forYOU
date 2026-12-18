@@ -5,6 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Platinum 專屬｜活動報名</title>
 <link rel="stylesheet" href="css/manage.css">
+<style>
+  /* 報名者完整資料視窗 */
+  .name-link{background:none;border:0;padding:0;color:#2f6f4a;font-weight:800;text-decoration:underline;cursor:pointer;font-size:inherit;text-align:left;font-family:inherit}
+  #regModal{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2000;display:none;align-items:flex-start;justify-content:center;overflow:auto;padding:20px 12px}
+  #regModal.show{display:flex}
+  #regModal .mcard{background:#fff;border-radius:16px;max-width:560px;width:100%;padding:18px 18px 22px;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+  #regModal .mhead{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
+  #regModal .mhead h2{margin:0;font-size:20px}
+  #regModal .mrow{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid #eee;font-size:14px;word-break:break-word}
+  #regModal .mrow b{min-width:92px;color:#666;font-weight:700}
+  #regModal .mtick{border:1px solid #ddd;border-radius:14px;padding:14px;text-align:center;margin-top:12px}
+  #regModal .mtick .mt-title{font-weight:900;margin-bottom:6px}
+  #regModal .mtick .qrimg{display:inline-block;margin:8px 0}
+  #regModal .mtick .mt-state{font-size:13px;margin-top:4px}
+  #regModal .msec{font-weight:900;margin:16px 0 4px;font-size:16px}
+</style>
 </head>
 <body>
 <div class="page">
@@ -49,6 +65,8 @@
       <div class="stats">
         <div class="stat-card"><div class="stat-label">此活動團隊報名</div><div class="stat-number" id="statTotal">0</div></div>
         <div class="stat-card"><div class="stat-label">所有活動合計</div><div class="stat-number" id="statAll">0</div></div>
+        <div class="stat-card"><div class="stat-label">此活動團隊票數</div><div class="stat-number" id="statTix">0</div></div>
+        <div class="stat-card"><div class="stat-label">所有活動票數合計</div><div class="stat-number" id="statTixAll">0</div></div>
       </div>
       <div id="fieldStats" style="margin-bottom:14px"></div>
 
@@ -62,13 +80,22 @@
   </section>
 </div>
 
+
+<!-- 報名者完整資料＋QR code -->
+<div id="regModal" role="dialog" aria-modal="true">
+  <div class="mcard">
+    <div class="mhead"><h2 id="mTitle">報名資料</h2><button type="button" class="btn btn-sm btn-secondary" id="mClose">✕ 關閉</button></div>
+    <div id="mBody"></div>
+  </div>
+</div>
+
 <script type="module">
 import {
   signInWithEmailAndPassword, sendPasswordResetEmail, onAuthStateChanged, signOut,
   GoogleAuthProvider, signInWithPopup
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import {
-  collection, query, where, getDocs, updateDoc, doc, getDoc
+  collection, query, where, getDocs, updateDoc, doc, getDoc, onSnapshot
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { auth, db } from "./js/firebase-config.js";
 import {
@@ -77,6 +104,7 @@ import {
 
 const $ = id => document.getElementById(id);
 let user = null, ptName = "", viaEmail = false, events = [], regs = [], eventId = "";
+let dirty = false, liveUnsubs = [], liveTimer = null;
 
 function showMessage(text, type = "success") {
   $("messageBox").innerHTML = `<div class="notice notice-${type}">${esc(text)}</div>`;
@@ -126,6 +154,7 @@ $("logoutBtn").onclick = async () => { await signOut(auth); regs = []; };
 
 onAuthStateChanged(auth, async u => {
   if (!u) {
+    stopLive();
     user = null;
     $("loginSection").classList.remove("hidden");
     $("app").classList.add("hidden");
@@ -152,6 +181,7 @@ onAuthStateChanged(auth, async u => {
   $("loginSection").classList.add("hidden");
   $("app").classList.remove("hidden");
   await loadData();
+  startLive();
 });
 
 async function loadData() {
@@ -202,14 +232,145 @@ function renderSelect() {
   }
   $("eventSelect").value = eventId;
 }
+/* ----- 票數／票券輔助 ----- */
+function ticketCountOf(r) { const n = parseInt(r.ticketCount, 10); return n >= 1 ? n : 1; }
+function tokensOf(r) {
+  if (Array.isArray(r.passTokens) && r.passTokens.length) return r.passTokens;
+  return r.passToken ? [r.passToken] : [];
+}
+function passName(r, ev) {
+  const f0 = ev?.fields?.[0];
+  return (f0 && r[f0.key]) || r.googleName || r.email || "";
+}
+function modalEvent() { return visibleEvents().find(e => e.id === eventId) || null; }
+
+/* =====================================================
+   點擊報名者名字：完整報名資料＋QR code（即時更新報到狀態）
+===================================================== */
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const el = document.createElement("script");
+    el.src = src; el.onload = res; el.onerror = () => rej(new Error("load fail"));
+    document.head.appendChild(el);
+  });
+}
+async function ensureQr() {
+  if (window.QRCode) return true;
+  for (const src of [
+    "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js",
+    "https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js",
+    "https://unpkg.com/qrcodejs@1.0.0/qrcode.min.js"
+  ]) { try { await loadScript(src); if (window.QRCode) return true; } catch {} }
+  return false;
+}
+function drawQr(el, text, size) {
+  el.innerHTML = "";
+  new QRCode(el, { text, width: size, height: size, correctLevel: QRCode.CorrectLevel.M });
+}
+function valText(v) {
+  if (Array.isArray(v)) return v.join("、");
+  if (v && typeof v === "object") return JSON.stringify(v);
+  return String(v ?? "");
+}
+function passPageUrl(token) { return new URL("pass.html?t=" + encodeURIComponent(token), location.href).href; }
+
+let modalSt = { regId: "", sig: "", unsubs: [] };
+function stopModalLive() { modalSt.unsubs.forEach(f => { try { f(); } catch {} }); modalSt.unsubs = []; }
+function closeModal() {
+  stopModalLive();
+  modalSt = { regId: "", sig: "", unsubs: [] };
+  $("regModal").classList.remove("show");
+}
+$("mClose").onclick = closeModal;
+$("regModal").addEventListener("click", e => { if (e.target.id === "regModal") closeModal(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && modalSt.regId) closeModal(); });
+
+function openRegModal(regId) {
+  modalSt.regId = regId;
+  modalSt.sig = "";
+  $("regModal").classList.add("show");
+  buildModal();
+}
+function refreshModal() {
+  const r = regs.find(x => x.id === modalSt.regId);
+  const sig = JSON.stringify(r || null);
+  if (sig === modalSt.sig) return;     // 這筆資料沒變，不重畫（避免 QR 閃爍）
+  buildModal();
+}
+
+async function buildModal() {
+  const r = regs.find(x => x.id === modalSt.regId);
+  stopModalLive();
+  modalSt.sig = JSON.stringify(r || null);
+  if (!r) { $("mTitle").textContent = "報名資料"; $("mBody").innerHTML = `<div class="muted">這筆資料已不存在。</div>`; return; }
+  const ev = modalEvent();
+  const fields = ev?.fields || [];
+  $("mTitle").textContent = "👤 " + passName(r, ev);
+
+  const rows = [];
+  fields.forEach(f => rows.push([f.label, esc(valText(r[f.key]))]));
+  rows.push(["Google 名稱", esc(r.googleName || "-")]);
+  rows.push(["Google Email", esc(r.email || "-")]);
+  if (ev?.platinumEnabled || r.platinum) rows.push(["所屬 Platinum", esc(r.platinum || "-")]);
+  rows.push(["購買票數", esc(String(ticketCountOf(r))) + " 張"]);
+  if (r.receiptDriveUrl) rows.push(["繳費收據", `<a href="${esc(r.receiptDriveUrl)}" target="_blank" rel="noopener">查看收據</a>`]);
+  rows.push(["報名時間", esc(tsText(r.createdAt))]);
+
+  const tokens = tokensOf(r);
+  const ticketsHtml = tokens.length
+    ? tokens.map((t, i) => `<div class="mtick" data-tk="${esc(t)}">
+        <div class="mt-title">🎫 第 ${i + 1} 張／共 ${tokens.length} 張</div>
+        <div class="mt-name"></div>
+        <div class="qrimg"></div>
+        <div class="mt-state muted">⏳ 讀取中……</div>
+        <div class="mt-link"></div>
+      </div>`).join("")
+    : `<div class="muted" style="margin-top:8px">⏳ 尚未審核通過，審核通過後這裡會出現 QR code。</div>`;
+
+  $("mBody").innerHTML = rows.map(([k, v]) => `<div class="mrow"><b>${esc(k)}</b><span>${v}</span></div>`).join("") +
+    `<div class="msec">🎫 報到 QR code</div>` + ticketsHtml;
+
+  if (!tokens.length) return;
+  const qrReady = await ensureQr();
+  if (modalSt.regId !== r.id) return;      // 等待期間視窗已關閉或換人
+  for (const t of tokens) {
+    const box = $("mBody").querySelector(`[data-tk="${t}"]`);
+    if (!box) continue;
+    modalSt.unsubs.push(onSnapshot(doc(db, "passes", t), s => {
+      const d = s.exists() ? s.data() : null;
+      const state = box.querySelector(".mt-state");
+      if (!d) { state.textContent = "⏳ 票券產生中……"; return; }
+      if (d.valid === false) {
+        box.querySelector(".qrimg").innerHTML = "";
+        box.querySelector(".mt-link").innerHTML = "";
+        state.textContent = "🚫 這張票已取消／失效";
+        return;
+      }
+      box.querySelector(".mt-name").textContent = d.attendeeName ? "👤 " + d.attendeeName : "";
+      const qr = box.querySelector(".qrimg");
+      if (!qr.dataset.drawn) {
+        qr.dataset.drawn = "1";
+        if (qrReady) drawQr(qr, "BSCI:" + t, 190);
+        else qr.innerHTML = `<div class="muted">QR 元件無法載入，請用下方連結開啟。</div>`;
+      }
+      state.textContent = d.checkedIn
+        ? "📍 已報到" + (d.checkedInAt ? "｜" + tsText(d.checkedInAt) : "") + (d.checkedInBy ? "｜" + d.checkedInBy : "")
+        : "✅ 尚未報到";
+      box.querySelector(".mt-link").innerHTML = `<a href="${esc(passPageUrl(t))}" target="_blank" rel="noopener">🖼 開啟全螢幕頁</a>`;
+    }, err => { console.warn("pass 即時讀取失敗", err); box.querySelector(".mt-state").textContent = "無法讀取這張票的狀態"; }));
+  }
+}
+
 $("eventSelect").onchange = () => { eventId = $("eventSelect").value; render(); };
 $("search").oninput = render;
 
-function render() {
+function render(skipTable) {
   $("statAll").textContent = regs.length;
+  $("statTixAll").textContent = regs.reduce((sum, r) => sum + ticketCountOf(r), 0);
   const ev = visibleEvents().find(e => e.id === eventId);
   if (!ev) {
     $("statTotal").textContent = 0;
+    $("statTix").textContent = 0;
     $("fieldStats").innerHTML = "";
     $("head").innerHTML = "";
     $("body").innerHTML = `<tr><td class="empty">目前沒有資料。</td></tr>`;
@@ -219,12 +380,15 @@ function render() {
   $("statTotal").textContent = all.length;
   const fields = ev.fields || [];
   $("fieldStats").innerHTML = statsHtml(fields, all);
+  $("statTix").textContent = all.reduce((sum, r) => sum + ticketCountOf(r), 0);
+  if (skipTable === true) return;     // 正在編輯表格時，只更新統計數字，不重畫表格
+  dirty = false;
 
   const kw = $("search").value.trim().toLowerCase();
   const list = all.filter(r => !kw ||
     [r.email, r.googleName, ...fields.map(f => r[f.key])].join(" ").toLowerCase().includes(kw));
 
-  $("head").innerHTML = `<tr><th>#</th><th>Google</th>` +
+  $("head").innerHTML = `<tr><th>#</th><th>報名者</th>` +
     fields.map(f => `<th>${esc(f.label)}</th>`).join("") +
     `<th>報名時間</th><th>操作</th></tr>`;
 
@@ -235,14 +399,18 @@ function render() {
   $("body").innerHTML = list.map((r, i) => `
     <tr data-id="${esc(r.id)}">
       <td>${i + 1}</td>
-      <td><div>${esc(r.googleName || "-")}</div><div class="readonly" style="font-size:11px">${esc(r.email || "")}</div></td>
+      <td><button type="button" class="name-link" data-view="1">${esc(passName(r, ev) || "（未填）")}</button><div class="readonly" style="font-size:11px">${esc(r.email || "")}</div></td>
       ${fields.map(f => `<td>${controlHtml(f, r[f.key], "cell")}</td>`).join("")}
       <td class="readonly">${esc(tsText(r.createdAt))}</td>
       <td><button class="btn btn-sm btn-primary" data-act="save">儲存</button></td>
     </tr>`).join("");
 }
 
+$("body").addEventListener("input", () => { dirty = true; });
+$("body").addEventListener("change", () => { dirty = true; });
 $("body").addEventListener("click", async e => {
+  const view = e.target.closest("[data-view]");
+  if (view) { openRegModal(view.closest("tr").dataset.id); return; }
   const btn = e.target.closest('[data-act="save"]');
   if (!btn) return;
   const tr = btn.closest("tr");
@@ -263,6 +431,31 @@ $("body").addEventListener("click", async e => {
     btn.disabled = false; btn.textContent = "儲存";
   }
 });
+
+/* =====================================================
+   即時更新（不用重新整理）
+===================================================== */
+function stopLive() { liveUnsubs.forEach(f => { try { f(); } catch {} }); liveUnsubs = []; clearTimeout(liveTimer); }
+function scheduleLive() { clearTimeout(liveTimer); liveTimer = setTimeout(() => {
+  try {
+    renderSelect();
+    render(dirty);                     // 正在編輯表格時只更新統計，避免打到一半的內容被洗掉
+    if (modalSt.regId) refreshModal();
+  } catch (e) { console.warn("即時更新失敗", e); }
+}, 200); }
+function startLive() {
+  stopLive();
+  const q = query(collection(db, "registrations"),
+    viaEmail ? where("platinum", "==", ptName) : where("platinumUid", "==", user.uid));
+  liveUnsubs.push(onSnapshot(q, snap => {
+    regs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    regs.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+    scheduleLive();
+  }, err => console.warn("registrations 即時監聽失敗", err)));
+  liveUnsubs.push(onSnapshot(collection(db, "events"), async () => {
+    try { events = await loadEvents(db); scheduleLive(); } catch (e) { console.warn(e); }
+  }, err => console.warn("events 即時監聽失敗", err)));
+}
 </script>
 </body>
 </html>
