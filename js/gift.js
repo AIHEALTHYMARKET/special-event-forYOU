@@ -1,11 +1,13 @@
 // 禮物交換（參加者端）：由 pass.html 呼叫
 import { doc, onSnapshot, updateDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { esc } from "./shared.js";
-import { playSuccess } from "./checkin-fx.js";
+import { isSoundOn } from "./checkin-fx.js";
+import { unlockSound, playSuspense, SUSPENSE_MS } from "./gift-sound.js";
 
 const CSS = `
 .gx{text-align:center;margin-bottom:16px}
 .gx .box{font-size:92px;line-height:1.2;display:inline-block;animation:gxw 1.6s ease-in-out infinite}
+.gx .box.fast{animation:gxw .35s linear infinite}
 .gx .no{font-size:30px;font-weight:900}
 .gx .who{font-size:38px;font-weight:900;color:#c0264b;margin:8px 0;overflow-wrap:anywhere}
 .gx button{font-size:20px;font-weight:900;padding:14px 22px;margin:8px 0;border:0;border-radius:99px;cursor:pointer;background:#15803d;color:#fff}
@@ -18,11 +20,26 @@ const BOXES = ["🎁", "🧧", "📦", "🛍️", "🎀", "🧸"];
 export function mountGift(db, token, el) {
   document.head.insertAdjacentHTML("beforeend", `<style>${CSS}</style>`);
   const ref = doc(db, "exchangePlayers", token);
-  let last = "";
+  let last = null, data = null, timer = null, stop = () => {};
+  document.addEventListener("pointerdown", unlockSound);
 
   onSnapshot(ref, snap => {
-    if (!snap.exists()) { el.innerHTML = ""; last = ""; return; }
-    const p = snap.data();
+    data = snap.exists() ? snap.data() : null;
+    const state = data ? [data.round, data.choice === "pending", !!data.giftFrom].join("|") : "";
+    const isNew = last !== null && data && state !== last && (data.choice === "pending" || data.giftFrom);
+    last = state;
+    if (!data) { clearTimeout(timer); timer = null; stop(); el.innerHTML = ""; return; }
+    if (isNew) {
+      clearTimeout(timer); stop();
+      if (isSoundOn()) stop = playSuspense(!!data.giftFrom);
+      navigator.vibrate?.([100, 600, 100, 500, 100, 400, 100, 300, 100, 200, 100, 100, 400]);
+      el.innerHTML = `<section class="card gx"><div class="box fast">🎁</div><h2>${data.giftFrom ? "即將公佈答案…" : "抽籤中…"}</h2></section>`;
+      el.scrollIntoView({ behavior: "smooth" });
+      timer = setTimeout(() => { timer = null; render(data); }, SUSPENSE_MS);
+    } else if (!timer) render(data);
+  }, e => console.warn("禮物交換讀取失敗", e));
+
+  function render(p) {
     const icon = BOXES[p.box % BOXES.length];
     let h;
     if (p.giftFrom) {
@@ -41,14 +58,6 @@ export function mountGift(db, token, el) {
     }
     el.innerHTML = `<section class="card gx">${h}</section>`;
 
-    const state = [p.round, p.choice, p.giftFrom].join("|");
-    if (last && state !== last && (p.choice === "pending" || p.giftFrom)) {
-      playSuccess();
-      navigator.vibrate?.(200);
-      el.scrollIntoView({ behavior: "smooth" });
-    }
-    last = state;
-
     el.querySelectorAll("button").forEach(b => b.onclick = async () => {
       el.querySelectorAll("button").forEach(x => x.disabled = true);
       try { await updateDoc(ref, { choice: b.dataset.c, chosenAt: serverTimestamp() }); }
@@ -58,5 +67,5 @@ export function mountGift(db, token, el) {
         el.querySelectorAll("button").forEach(x => x.disabled = false);
       }
     });
-  }, e => console.warn("禮物交換讀取失敗", e));
+  }
 }
