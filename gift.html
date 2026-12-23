@@ -14,9 +14,14 @@
   .chips span{display:inline-block;margin:4px;padding:6px 12px;border-radius:99px;background:#f3f4f6;color:#1f2937}
   .chips .accept{background:#dcfce7}.chips .swap{background:#fef3c7}
   select{font-size:16px;padding:8px;max-width:100%}
+  #drum{position:fixed;inset:0;z-index:99;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(20,40,30,.92);color:#fff;font-size:32px;font-weight:900}
+  #drum[hidden]{display:none}
+  #drum div{font-size:130px;animation:sh .25s linear infinite}
+  @keyframes sh{25%{transform:rotate(-14deg)}75%{transform:rotate(14deg)}}
 </style>
 </head>
 <body>
+<div id="drum" hidden><div>🎁</div>抽籤中…</div>
 <main class="container">
   <section class="card">
     <h2>🎁 禮物交換主持台</h2>
@@ -44,6 +49,8 @@ import { auth, db } from "./js/firebase-config.js";
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import { collection, doc, query, where, onSnapshot, getDoc, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
 import { ADMIN_EMAIL, esc, loadEvents } from "./js/shared.js";
+
+import { unlockSound, playSuspense, SUSPENSE_MS } from "./js/gift-sound.js";
 
 const $ = id => document.getElementById(id);
 let eventId = "", passes = [], players = [], status = "", busy = false, unsubs = [];
@@ -139,14 +146,24 @@ async function publish(batch) {
   batch.update(ref("exchanges", eventId), { status: "published", updatedAt: serverTimestamp() });
 }
 
-async function run(job) {
+async function run(job, show) {
+  unlockSound();
   busy = true; render();
-  try { const batch = writeBatch(db); await job(batch); await batch.commit(); }
-  catch (e) { alert("操作失敗：" + e.message); }
+  try { const batch = writeBatch(db); await job(batch);
+    const done = batch.commit();
+    if (show) {
+      playSuspense(job === publish);
+      $("drum").hidden = false;
+      await new Promise(r => setTimeout(r, SUSPENSE_MS));
+      $("drum").hidden = true;
+    }
+    await done;
+  }
+  catch (e) { $("drum").hidden = true; alert("操作失敗：" + e.message); }
   busy = false; render();
 }
-$("draw").onclick = () => run(status ? redraw : firstDraw);
-$("pub").onclick = () => confirm("公佈後無法再換，確定公佈？") && run(publish);
+$("draw").onclick = () => run(status ? redraw : firstDraw, true);
+$("pub").onclick = () => confirm("公佈後無法再換，確定公佈？") && run(publish, true);
 $("force").onclick = () => confirm("替所有未回應的人收下禮物？") && run(b =>
   players.filter(p => p.choice === "pending").forEach(p => b.update(ref("exchangePlayers", p.id), { choice: "accept" })));
 $("reset").onclick = () => confirm("清除這次抽籤的所有結果？") && run(b => {
