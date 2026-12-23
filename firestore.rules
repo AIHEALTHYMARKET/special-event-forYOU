@@ -354,6 +354,16 @@ service cloud.firestore {
         );
     }
 
+    /* 抽獎：設定只有管理員；中獎紀錄持有票券 token 可讀自己那筆 */
+    match /raffles/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /raffleWins/{token} {
+      allow get: if true;
+      allow list, write: if isAdmin();
+    }
+
     /* 其他全部禁止 */
     match /{document=**} {
       allow read, write: if false;

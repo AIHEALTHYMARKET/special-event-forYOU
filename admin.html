@@ -39,6 +39,7 @@
     <div class="top-actions">
       <a class="btn btn-orange hidden" id="scanLink" href="scan.html">📷 報到掃描</a>
       <a class="btn btn-secondary hidden" id="giftLink" href="gift.html">🎁 禮物交換</a>
+      <a class="btn btn-secondary hidden" id="raffleLink" href="raffle.html">🏆 抽獎</a>
       <button class="btn btn-secondary hidden" id="refreshBtn">重新整理</button>
       <button class="btn btn-secondary hidden" id="logoutBtn">登出</button>
     </div>
@@ -293,6 +294,7 @@ onAuthStateChanged(auth, async user => {
   $("refreshBtn").classList.toggle("hidden", !ok);
   $("scanLink").classList.toggle("hidden", !ok);
   $("giftLink").classList.toggle("hidden", !ok);
+  $("raffleLink").classList.toggle("hidden", !ok);
   if (ok) { await loadAll(); startLive(); } else { stopLive(); }
 });
 

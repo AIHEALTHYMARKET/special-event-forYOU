@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>抽獎主持台</title>
+<link rel="stylesheet" href="css/common.css">
+<style>
+  #drum{position:fixed;inset:0;z-index:99;overflow:auto;display:flex;background:rgba(20,40,30,.95);color:#fff;text-align:center;padding:24px}
+  #drum[hidden]{display:none}
+  #drumBody{margin:auto;font-size:36px;font-weight:900;overflow-wrap:anywhere;max-width:100%}
+  input[type=checkbox]{width:auto}
+  textarea,select,input[type=number]{width:100%;font-size:16px}
+</style>
+</head>
+<body>
+<div id="drum" hidden><div id="drumBody"></div></div>
+<main class="container">
+  <section class="card">
+    <h2>🏆 抽獎主持台</h2>
+    <p><a href="admin.html">回後台</a></p>
+    <p id="login">請先到後台用管理員帳號登入。</p>
+    <div id="panel" hidden>
+      <select id="ev"></select>
+      <p><label>獎項（可留空）每行一個：名稱, 數量<textarea id="prizes" rows="4" placeholder="頭獎 iPad, 1&#10;超市禮券, 5"></textarea></label></p>
+      <p><label><input type="checkbox" id="dedupe" checked> 中過獎的人不再抽（去重）</label></p>
+      <button type="button" id="save">儲存設定</button>
+      <hr>
+      <p id="pickRow"><label>抽哪個獎<select id="prize"></select></label></p>
+      <p><label>抽幾人<input type="number" id="num" min="1" value="1" inputmode="numeric"></label></p>
+      <p id="info"></p>
+      <button type="button" id="draw">🥁 開始抽獎</button>
+      <h3>中獎名單</h3>
+      <div id="list"></div>
+      <button type="button" id="reset">清除中獎紀錄</button>
+    </div>
+  </section>
+</main>
+<script type="module">
+import { auth, db } from "./js/firebase-config.js";
+import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
+import { collection, doc, query, where, onSnapshot, setDoc, writeBatch, arrayUnion } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
+import { ADMIN_EMAIL, esc, loadEvents } from "./js/shared.js";
+import { unlockSound, playSuspense, SUSPENSE_MS } from "./js/gift-sound.js";
+
+const $ = id => document.getElementById(id);
+let eventId = "", passes = [], winners = [], prizes = [], busy = false, unsubs = [];
+
+onAuthStateChanged(auth, async user => {
+  const ok = user?.email === ADMIN_EMAIL;
+  $("login").hidden = ok; $("panel").hidden = !ok;
+  if (!ok) { unsubs.forEach(f => f()); return; }
+  const events = await loadEvents(db);
+  $("ev").innerHTML = events.map(e => `<option value="${esc(e.id)}">${esc(e.title || e.id)}</option>`).join("");
+  $("ev").onchange = watch;
+  watch();
+});
+
+function watch() {
+  unsubs.forEach(f => f());
+  eventId = $("ev").value; passes = []; winners = []; prizes = []; $("prizes").value = ""; $("dedupe").checked = true;
+  render();
+  if (!eventId) return;
+  const q = n => query(collection(db, n), where("eventId", "==", eventId));
+  const rows = s => s.docs.map(d => ({ id: d.id, ...d.data() }));
+  const fail = e => alert("讀取失敗，請確認已部署新的 Firestore Rules：" + e.message);
+  unsubs = [
+    onSnapshot(q("passes"), s => { passes = rows(s).filter(p => p.valid !== false && p.checkedIn); render(); }, fail),
+    onSnapshot(q("raffleWins"), s => { winners = rows(s); render(); }, fail),
+    onSnapshot(doc(db, "raffles", eventId), s => {
+      const c = s.data();
+      if (c) { prizes = c.prizes || []; $("dedupe").checked = c.dedupe !== false; $("prizes").value = prizes.map(p => `${p.name}, ${p.qty}`).join("\n"); }
+      render(true);
+    }, fail)
+  ];
+}
+
+const given = name => winners.flatMap(w => w.wins).filter(w => w.prize === name).length;
+const left = name => Math.max(0, (prizes.find(p => p.name === name)?.qty || 0) - given(name));
+const eligible = () => passes.filter(p => !$("dedupe").checked || !winners.some(w => w.id === p.id));
+
+function render(fill) {
+  const chosen = $("prize").value;
+  $("pickRow").hidden = !prizes.length;
+  $("prize").innerHTML = prizes.map(p => `<option value="${esc(p.name)}">${esc(p.name)}（剩 ${left(p.name)}）</option>`).join("");
+  if (prizes.some(p => p.name === chosen)) $("prize").value = chosen;
+  if (fill && prizes.length) $("num").value = left($("prize").value) || 1;
+  $("info").textContent = `已報到 ${passes.length} 人，可抽 ${eligible().length} 人`;
+  $("draw").disabled = busy || !eligible().length || (prizes.length > 0 && !left($("prize").value));
+  $("reset").disabled = busy || !winners.length;
+  $("list").innerHTML = winners.flatMap(p => p.wins.map(w => ({ ...w, name: p.name })))
+    .sort((a, b) => b.at - a.at)
+    .map(w => `<p>${w.prize ? `<b>${esc(w.prize)}</b>：` : ""}${esc(w.name)}</p>`).join("") || `<p class="muted">尚未抽獎</p>`;
+}
+$("prize").onchange = () => { $("num").value = left($("prize").value) || 1; render(); };
+$("dedupe").onchange = () => render();
+
+$("save").onclick = async () => {
+  const map = new Map();
+  for (const line of $("prizes").value.split("\n")) {
+    const m = line.trim().match(/^(.*?)(?:\s*[,，]\s*(\d+))?$/);
+    if (m[1]) map.set(m[1], Number(m[2] || 1));
+  }
+  prizes = [...map].map(([name, qty]) => ({ name, qty }));
+  try {
+    await setDoc(doc(db, "raffles", eventId), { prizes, dedupe: $("dedupe").checked });
+    alert("已儲存");
+  } catch (e) { alert("儲存失敗：" + e.message); }
+};
+
+// 安全亂數
+const rand = n => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; };
+
+$("draw").onclick = async () => {
+  unlockSound();
+  const prize = prizes.length ? $("prize").value : "";
+  const pool = eligible();
+  let n = Math.floor(Number($("num").value));
+  if (!(n >= 1)) return alert("請輸入要抽的人數");
+  n = Math.min(n, pool.length, 450, prize ? left(prize) : Infinity);
+  busy = true; render();
+  const batch = writeBatch(db), names = [], at = Date.now();
+  for (let i = 0; i < n; i++) {
+    const p = pool.splice(rand(pool.length), 1)[0];
+    const name = (p.attendeeName || p.name || "未命名") + (p.ticketTotal > 1 ? ` #${p.ticketNo}` : "");
+    names.push(name);
+    batch.set(doc(db, "raffleWins", p.id), { eventId, name, wins: arrayUnion({ id: `${at}-${i}`, prize, at }) }, { merge: true });
+  }
+  const done = batch.commit();
+  done.catch(() => {});
+  const stop = playSuspense(true);
+  $("drum").hidden = false; $("drumBody").textContent = "🥁 抽獎中…";
+  await new Promise(r => setTimeout(r, SUSPENSE_MS));
+  try {
+    await done;
+    $("drumBody").innerHTML = `<p>🎉 恭喜！${esc(prize)}</p>${names.map(x => `<p>${esc(x)}</p>`).join("")}<button type="button">關閉</button>`;
+    $("drumBody").querySelector("button").onclick = () => $("drum").hidden = true;
+  } catch (e) { stop(); $("drum").hidden = true; alert("抽獎失敗：" + e.message); }
+  busy = false; render();
+};
+
+$("reset").onclick = async () => {
+  if (!confirm("清除這個活動所有中獎紀錄？")) return;
+  const batch = writeBatch(db);
+  winners.forEach(w => batch.delete(doc(db, "raffleWins", w.id)));
+  try { await batch.commit(); } catch (e) { alert("清除失敗：" + e.message); }
+};
+</script>
+</body>
+</html>

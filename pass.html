@@ -35,6 +35,7 @@
 </head>
 <body>
 <main class="container">
+  <div id="raffle"></div>
   <div id="gift"></div>
   <section class="card pass" id="box">
     <div class="muted">載入中……</div>
@@ -49,6 +50,7 @@ import { esc, tsText } from "./js/shared.js";
 import { unlockAudio, audioReady, playSuccess, isSoundOn, setSoundOn } from "./js/checkin-fx.js";
 
 import { mountGift } from "./js/gift.js";
+import { mountRaffle } from "./js/raffle.js";
 
 const box = document.getElementById("box");
 
@@ -130,6 +132,7 @@ if (!/^[a-f0-9]{32}$/.test(token)) {
   bad("這不是有效的報到連結");
 } else {
   mountGift(db, token, document.getElementById("gift"));
+  mountRaffle(db, token, document.getElementById("raffle"));
   onSnapshot(doc(db, "passes", token), async snap => {
     if (!snap.exists()) return bad("找不到這張報到憑證");
     const p = snap.data();
