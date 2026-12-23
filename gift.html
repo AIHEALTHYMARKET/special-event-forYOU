@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>禮物交換主持台</title>
+<link rel="stylesheet" href="css/common.css">
+<style>
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center;margin:16px 0}
+  .stats b{display:block;font-size:34px}
+  .acts button{font-size:18px;font-weight:900;padding:12px 20px;margin:8px 0;border:0;border-radius:99px;background:#15803d;color:#fff;cursor:pointer}
+  .acts button.alt{background:#e5e7eb;color:#1f2937}
+  .acts button:disabled{opacity:.35;cursor:default}
+  .chips span{display:inline-block;margin:4px;padding:6px 12px;border-radius:99px;background:#f3f4f6;color:#1f2937}
+  .chips .accept{background:#dcfce7}.chips .swap{background:#fef3c7}
+  select{font-size:16px;padding:8px;max-width:100%}
+</style>
+</head>
+<body>
+<main class="container">
+  <section class="card">
+    <h2>🎁 禮物交換主持台</h2>
+    <p><a href="admin.html">回後台</a></p>
+    <p id="login">請先到後台用管理員帳號登入。</p>
+    <div id="panel" hidden>
+      <select id="ev"></select>
+      <p id="status"></p>
+      <div class="stats">
+        <div><b id="nIn">0</b>參加</div><div><b id="nOk">0</b>接受</div>
+        <div><b id="nSw">0</b>要再換</div><div><b id="nWait">0</b>未回應</div>
+      </div>
+      <div class="acts">
+        <button id="draw">抽籤</button>
+        <button id="pub">公佈</button>
+        <button id="force" class="alt">未回應者全部收下</button>
+        <button id="reset" class="alt">重置</button>
+      </div>
+      <div class="chips" id="list"></div>
+    </div>
+  </section>
+</main>
+<script type="module">
+import { auth, db } from "./js/firebase-config.js";
+import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
+import { collection, doc, query, where, onSnapshot, getDoc, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-firestore.js";
+import { ADMIN_EMAIL, esc, loadEvents } from "./js/shared.js";
+
+const $ = id => document.getElementById(id);
+let eventId = "", passes = [], players = [], status = "", busy = false, unsubs = [];
+
+onAuthStateChanged(auth, async user => {
+  const ok = user?.email === ADMIN_EMAIL;
+  $("login").hidden = ok; $("panel").hidden = !ok;
+  if (!ok) { unsubs.forEach(f => f()); return; }
+  const events = await loadEvents(db);
+  $("ev").innerHTML = events.map(e => `<option value="${esc(e.id)}">${esc(e.title || e.name || e.id)}</option>`).join("");
+  $("ev").onchange = watch;
+  watch();
+});
+
+function watch() {
+  unsubs.forEach(f => f());
+  eventId = $("ev").value; passes = []; players = []; status = ""; render();
+  if (!eventId) return;
+  const q = name => query(collection(db, name), where("eventId", "==", eventId));
+  const rows = s => s.docs.map(d => ({ id: d.id, ...d.data() }));
+  const fail = e => alert("讀取失敗，請確認已部署新的 Firestore Rules：" + e.message);
+  unsubs = [
+    onSnapshot(q("passes"), s => { passes = rows(s).filter(p => p.valid !== false && p.checkedIn); render(); }, fail),
+    onSnapshot(q("exchangePlayers"), s => { players = rows(s); render(); }, fail),
+    onSnapshot(doc(db, "exchanges", eventId), s => { status = s.data()?.status || ""; render(); }, fail)
+  ];
+}
+
+const count = c => players.filter(p => p.choice === c).length;
+function render() {
+  const n = players.length, late = passes.filter(p => !players.some(x => x.id === p.id)).length;
+  $("nIn").textContent = n || passes.length;
+  $("nOk").textContent = count("accept"); $("nSw").textContent = count("swap"); $("nWait").textContent = count("pending");
+  $("status").textContent = status === "published" ? "✅ 已公佈" :
+    !status ? "以「已報到」的票券作為參加者" :
+    (count("accept") === n ? "全部接受了，可以公佈！" : "等待大家選擇中…") + (late ? `（${late} 位較晚報到未納入，重置後重抽才會加入）` : "");
+  $("draw").textContent = status ? "再抽籤（換禮物的人）" : "抽籤";
+  $("draw").disabled = busy || (status ? status !== "drawing" || !count("swap") : passes.length < 2);
+  $("pub").disabled = busy || status !== "drawing" || !n || count("accept") !== n;
+  $("force").disabled = busy || status !== "drawing" || !count("pending");
+  $("reset").disabled = busy || !status;
+  const label = { pending: "⏳", accept: "✅", swap: "🔄" };
+  $("list").innerHTML = (n ? players : passes).map(p =>
+    `<span class="${esc(p.choice || "")}">${label[p.choice] || ""} ${esc(p.name || p.attendeeName || "")}</span>`).join("");
+}
+
+const shuffle = a => {
+  a = [...a];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+};
+// 重複洗牌直到符合條件
+const find = (list, ok) => { for (let i = 0; i < 2000; i++) { const s = shuffle(list); if (ok(s)) return s; } return null; };
+const ref = (c, id) => doc(db, c, id);
+
+async function firstDraw(batch) {
+  if (passes.length > 490) throw new Error("人數超過單次上限 490");
+  const ids = passes.map(p => p.id);
+  const reg = Object.fromEntries(passes.map(p => [p.id, p.regId]));
+  // 不抽到自己；盡量也不抽到同一筆報名的其他票
+  const from = find(ids, s => s.every((g, i) => g !== ids[i] && reg[g] !== reg[ids[i]]))
+            || find(ids, s => s.every((g, i) => g !== ids[i]));
+  const nums = shuffle(ids.map((_, i) => i + 1));
+  const num = Object.fromEntries(ids.map((id, i) => [id, nums[i]]));
+  passes.forEach((p, i) => {
+    const name = (p.attendeeName || p.name || "未命名") + (p.ticketTotal > 1 ? ` #${p.ticketNo}` : "");
+    batch.set(ref("exchangePlayers", p.id), { eventId, name, box: num[from[i]], round: 1, choice: "pending", destiny: false, giftFrom: "", giveTo: "" });
+  });
+  batch.set(ref("exchangeSecrets", eventId), { from: Object.fromEntries(ids.map((id, i) => [id, from[i]])), num });
+  batch.set(ref("exchanges", eventId), { status: "drawing", updatedAt: serverTimestamp() });
+}
+
+async function redraw(batch) {
+  const { from, num } = (await getDoc(ref("exchangeSecrets", eventId))).data();
+  const pool = players.filter(p => p.choice === "swap");
+  const gifts = pool.map(p => from[p.id]);
+  const notSelf = s => s.every((g, i) => g !== pool[i].id);
+  const next = find(gifts, s => notSelf(s) && s.every((g, i) => g !== gifts[i]))
+            || find(gifts, s => notSelf(s) && s.some((g, i) => g !== gifts[i]));
+  pool.forEach((p, i) => {
+    if (!next) return batch.update(ref("exchangePlayers", p.id), { choice: "accept", destiny: true });
+    from[p.id] = next[i];
+    batch.update(ref("exchangePlayers", p.id), { choice: "pending", box: num[next[i]], round: p.round + 1 });
+  });
+  batch.update(ref("exchangeSecrets", eventId), { from });
+}
+
+async function publish(batch) {
+  const { from } = (await getDoc(ref("exchangeSecrets", eventId))).data();
+  const name = Object.fromEntries(players.map(p => [p.id, p.name]));
+  const to = Object.fromEntries(Object.entries(from).map(([r, g]) => [g, r]));
+  players.forEach(p => batch.update(ref("exchangePlayers", p.id), { giftFrom: name[from[p.id]], giveTo: name[to[p.id]] }));
+  batch.update(ref("exchanges", eventId), { status: "published", updatedAt: serverTimestamp() });
+}
+
+async function run(job) {
+  busy = true; render();
+  try { const batch = writeBatch(db); await job(batch); await batch.commit(); }
+  catch (e) { alert("操作失敗：" + e.message); }
+  busy = false; render();
+}
+$("draw").onclick = () => run(status ? redraw : firstDraw);
+$("pub").onclick = () => confirm("公佈後無法再換，確定公佈？") && run(publish);
+$("force").onclick = () => confirm("替所有未回應的人收下禮物？") && run(b =>
+  players.filter(p => p.choice === "pending").forEach(p => b.update(ref("exchangePlayers", p.id), { choice: "accept" })));
+$("reset").onclick = () => confirm("清除這次抽籤的所有結果？") && run(b => {
+  players.forEach(p => b.delete(ref("exchangePlayers", p.id)));
+  b.delete(ref("exchangeSecrets", eventId)); b.delete(ref("exchanges", eventId));
+});
+</script>
+</body>
+</html>

@@ -328,6 +328,32 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    /* =========================================
+       禮物交換
+       - exchanges / exchangeSecrets：只有管理員（公佈前誰送誰是秘密）
+       - exchangePlayers：文件 ID = 票券 token，持有 token 可讀自己那筆，
+         抽籤中且尚未選擇時可選一次「收下 / 再換」
+    ========================================= */
+    match /exchanges/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /exchangeSecrets/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /exchangePlayers/{token} {
+      allow get: if true;
+      allow list, create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (
+          resource.data.choice == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['choice', 'chosenAt'])
+          && request.resource.data.choice in ['accept', 'swap']
+          && get(/databases/$(database)/documents/exchanges/$(resource.data.eventId)).data.status == 'drawing'
+        );
+    }
+
     /* 其他全部禁止 */
     match /{document=**} {
       allow read, write: if false;
